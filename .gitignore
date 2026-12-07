@@ -3,3 +3,25 @@ dist-renderer/
 release/
 .DS_Store
 *.log
+
+# agent-framework baseline
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.venv/
+venv/
+__pycache__/
+vendor/
+dist/
+build/
+out/
+coverage/
+.next/
+.cache/
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/settings.json
+*.swp

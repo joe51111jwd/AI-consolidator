@@ -1466,6 +1466,47 @@ async function main() {
     await page.keyboard.press('Escape');
     await until(async () => (await box.count()) === 0, 'Escape closes it');
   });
+  await check('Relay Test catches a wrong BOT_TOKEN, .env paste fixes it, and Accounts Check reports connection health', async () => {
+    await view('Accounts');
+    const box = page.getByTestId('relay');
+    await box.getByTestId('relay-bot-token').fill('wrong-bot-token');
+    await box.getByTestId('relay-bot-save').click();
+    await box.getByTestId('relay-test').click();
+    await until(async () => /Agent token failed/.test(await box.getByTestId('relay-bot-check').innerText()), 'wrong BOT_TOKEN is flagged');
+    assert(/BOT_TOKEN on Vercel/.test(await box.getByTestId('relay-bot-error').innerText()), 'explains the BOT_TOKEN mismatch');
+
+    await box.getByTestId('relay-paste-toggle').click();
+    await box.getByTestId('relay-paste-input').fill(`RELAY_URL=${relay.url}/mcp\nAPP_TOKEN=e2e-app-token\nBOT_TOKEN=e2e-bot-token`);
+    await box.getByTestId('relay-paste-apply').click();
+    await until(async () => /Agent token ok/.test(await box.getByTestId('relay-bot-check').innerText()), 'pasted .env verifies both APP_TOKEN and BOT_TOKEN');
+
+    await page.getByTestId('accounts-check').click();
+    const report = page.getByTestId('connections-report');
+    await report.waitFor();
+    const text = await report.innerText();
+    assert(/Local Switchboard bus/.test(text) && /Switchboard Relay/.test(text) && /APP_TOKEN \+ BOT_TOKEN verified/.test(text), text);
+  });
+  await check('Connect your agents offers 1-click local MCP for Cursor and preserves existing servers', async () => {
+    const cursorCfg = path.join(HOME, '.cursor', 'mcp.json');
+    fs.mkdirSync(path.dirname(cursorCfg), { recursive: true });
+    fs.writeFileSync(cursorCfg, JSON.stringify({ mcpServers: { existing: { command: 'echo', args: ['hi'] } } }, null, 2));
+    await view('Accounts');
+    await page.getByTestId('accounts-connect').click();
+    const box = page.getByTestId('connect-agents');
+    await box.waitFor();
+    const btn = box.getByTestId('local-mcp-btn-cursor');
+    await btn.click();
+    await until(async () => /Disconnect/.test(await btn.innerText()), 'Cursor connected locally');
+    const afterInstall = JSON.parse(fs.readFileSync(cursorCfg, 'utf8'));
+    assert(afterInstall.mcpServers.existing && afterInstall.mcpServers.switchboard, 'added switchboard while keeping existing MCP servers');
+    await btn.click();
+    await until(async () => /Connect/.test(await btn.innerText()), 'Cursor disconnected locally');
+    const afterRemove = JSON.parse(fs.readFileSync(cursorCfg, 'utf8'));
+    assert(afterRemove.mcpServers.existing && !afterRemove.mcpServers.switchboard, 'removed only switchboard');
+    await page.keyboard.press('Escape');
+    await until(async () => (await box.count()) === 0, 'Escape closes it');
+    await view('Board');
+  });
   // A claude.ai/code cloud session: the real streamer (relay/cloud/switchboard-sync.cjs) runs in a
   // fake container (its own home folder with a Claude Code transcript) and sends to this relay.
   await check('a cloud session streams in through the relay: a full chat with its sub-agent, a reply goes in with claude --cloud, and Stop reaches it', async () => {
@@ -1950,6 +1991,15 @@ async function main() {
     const u = new URL(url);
     await fetch(`${u.searchParams.get('redirect_uri')}?error=access_denied&state=${u.searchParams.get('state')}`);
     await toast(/Google sign-in was cancelled/);
+    fs.rmSync(OPENED, { force: true });
+  });
+  await check('cancelling Gmail sign-in from Switchboard stops waiting right away', async () => {
+    const card = page.locator('.accounts-grid .card', { hasText: 'Gmail' });
+    await card.locator('button', { hasText: 'Sign in with Google' }).click();
+    await until(async () => /Waiting for Google/.test(await card.innerText()), 'waiting for Google');
+    await card.getByTestId(`gmail-cancel-${gm.id}`).click();
+    await toast(/Google sign-in was cancelled/);
+    await until(async () => (await card.locator('button', { hasText: 'Sign in with Google' }).count()) === 1, 'back to Sign in with Google');
     fs.rmSync(OPENED, { force: true });
   });
   await check('Sign in with Google: consent page, loopback redirect, code exchange with PKCE', async () => {
@@ -2481,6 +2531,23 @@ async function freshInstall() {
     await until(async () => (await api('settings:get', 'claudeAppSessions', false)) === true, 'turning it on is saved');
     await until(async () => (await sw.getAttribute('aria-checked')) === 'true', 'the switch shows on');
     await view('Board');
+  });
+
+  await check('Relay reconnects automatically on restart without racing against secret unlocking', async () => {
+    const r = await startRelay();
+    try {
+      await api('relay:configure', { url: r.url, appToken: 'e2e-app-token', botToken: 'e2e-bot-token', enabled: true });
+      await until(async () => { const s = await api('relay:status'); return s.active && s.lastSync && s.lastSync.ok; }, 'synced before restart');
+      await quit();
+      await launch({ home: FRESH });
+      const st = await until(async () => { const s = await api('relay:status'); return s.active && s.lastSync && s.lastSync.ok ? s : false; }, 'synced cleanly after restart', 15000);
+      assert(st.lastSync.ok && !st.lastSync.error, `no startup race error: ${JSON.stringify(st.lastSync)}`);
+      const testRes = await api('relay:test');
+      assert(testRes.ok && testRes.botToken === 'ok', `both APP_TOKEN and BOT_TOKEN ready after restart: ${JSON.stringify(testRes)}`);
+    } finally {
+      await api('relay:configure', { enabled: false }).catch(() => {});
+      await r.close();
+    }
   });
 }
 

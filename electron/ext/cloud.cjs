@@ -15,6 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 const db = require('../db.cjs');
+const secrets = require('../secrets.cjs');
 const hub = require('../hub.cjs');
 const claudeCode = require('../sources/claudeCode.cjs');
 const classify = require('../sources/classify.cjs');
@@ -346,6 +347,12 @@ function status() {
   return { enabled: relay.enabled(), relayHasCloud, lastPull, error: lastError, sessions: list, ...setup() };
 }
 
+function kick() {
+  if (!relay.enabled()) return;
+  lastError = null;
+  schedule(100);
+}
+
 module.exports = {
   handlers: {
     'cloud:status': () => status(),
@@ -355,5 +362,13 @@ module.exports = {
     'entity:get': (id) => (typeof id === 'string' ? hub.find(id) || findCard(id) || null : null),
   },
   stop,
-  start() { schedule(500); },
+  status,
+  kick,
+  start() {
+    secrets.ready(5000).then(() => schedule(500));
+    secrets.onReady(() => kick());
+    hub.events.on('event', (ev) => {
+      if (ev && ev.type === 'relay' && ev.status && ev.status.active) kick();
+    });
+  },
 };

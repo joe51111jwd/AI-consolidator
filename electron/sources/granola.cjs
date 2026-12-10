@@ -8,11 +8,16 @@ const { HERE, appDataDir, expand, truncate } = require('../util.cjs');
 const DEFAULT_DIR = path.join(appDataDir(), 'Granola');
 let memo = { file: null, mtimeMs: 0, docs: [] };
 
+function cacheVersion(name) {
+  const m = name.match(/^cache(?:-v(\d+))?\.json$/);
+  return m ? (m[1] ? Number(m[1]) : 0) : -1;
+}
+
 function findCache(account) {
-  if (account.config.path) return expand(account.config.path);
+  if (account && account.config && account.config.path) return expand(account.config.path);
   let names = [];
   try { names = fs.readdirSync(DEFAULT_DIR); } catch { return null; }
-  const caches = names.filter((n) => /^cache(-v\d+)?\.json$/.test(n)).sort().reverse();
+  const caches = names.filter((n) => /^cache(-v\d+)?\.json$/.test(n)).sort((a, b) => cacheVersion(b) - cacheVersion(a));
   return caches.length ? path.join(DEFAULT_DIR, caches[0]) : null;
 }
 
@@ -101,4 +106,14 @@ function transcript(account, docId) {
 
 function detect() { return findCache({ config: {} }) ? [`Granola on ${HERE}`] : []; }
 
-module.exports = { DEFAULT_DIR, list, transcript, load, detect, actionItems };
+function status(account = { config: {} }) {
+  const file = findCache(account);
+  if (!file) return { found: false, file: null, dir: DEFAULT_DIR, meetings: 0, mtimeMs: 0 };
+  let st = null;
+  try { st = fs.statSync(file); } catch {}
+  if (!st) return { found: false, file, dir: DEFAULT_DIR, meetings: 0, mtimeMs: 0 };
+  const docs = load(account);
+  return { found: true, file, name: path.basename(file), dir: DEFAULT_DIR, meetings: docs.length, mtimeMs: st.mtimeMs };
+}
+
+module.exports = { DEFAULT_DIR, list, transcript, load, detect, status, findCache, actionItems };

@@ -383,15 +383,20 @@ function planFor(account) {
 
 function detect() {
   // Suggest config dirs that look like Claude Code homes (~/.claude, ~/.claude-*).
+  // Include folders that are signed in (.claude.json / .credentials.json) even before a first chat creates projects/.
   const found = [];
   let entries = [];
   try { entries = fs.readdirSync(HOME); } catch {}
   for (const name of entries) {
     if (!/^\.claude([-_.].+)?$/.test(name)) continue;
     const p = path.join(HOME, name);
-    if (exists(path.join(p, 'projects'))) found.push('~/' + name);
+    try { if (!fs.statSync(p).isDirectory()) continue; } catch { continue; }
+    if (exists(path.join(p, 'projects')) || exists(path.join(p, '.claude.json')) || exists(path.join(p, '.credentials.json'))
+      || (name === '.claude' && exists(path.join(HOME, '.claude.json')))) {
+      found.push('~/' + name);
+    }
   }
-  return found;
+  return found.sort((a, b) => (a === '~/.claude' ? -1 : b === '~/.claude' ? 1 : a.localeCompare(b)));
 }
 
 // Environment for a `claude` process that runs as this account and nothing else.
@@ -418,6 +423,32 @@ function pick(obj, re) {
   for (const v of Object.values(obj)) { if (v && typeof v === 'object') { const r = pick(v, re); if (r) return r; } }
   return null;
 }
+
+// Parse JSON from `claude auth status`: handles single-line JSON, pretty-printed multi-line JSON,
+// and warning lines printed before/after the JSON object.
+function parseAuthJson(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  try { const o = JSON.parse(s); if (o && typeof o === 'object') return o; } catch {}
+  const first = s.indexOf('{'), last = s.lastIndexOf('}');
+  if (first >= 0 && last > first) {
+    try { const o = JSON.parse(s.slice(first, last + 1)); if (o && typeof o === 'object') return o; } catch {}
+  }
+  for (const line of s.split('\n').reverse()) {
+    const t = line.trim();
+    if (!t.startsWith('{')) continue;
+    try { const o = JSON.parse(t); if (o && typeof o === 'object') return o; } catch {}
+  }
+  return null;
+}
+
+const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+function extractAuthUrl(text) {
+  const clean = String(text || '').replace(ANSI_RE, '');
+  const m = clean.match(/https:\/\/(?:claude\.ai|console\.anthropic\.com|platform\.claude\.com)\/[^\s"'<>]+/);
+  return m ? m[0].replace(/[),.;'"]+$/, '') : null;
+}
+
 function readAccountFile(account) {
   const dir = configDir(account);
   const f = isDefaultDir(dir) ? path.join(HOME, '.claude.json') : path.join(dir, '.claude.json');
@@ -429,7 +460,7 @@ async function authStatus(account) {
   if (bin) {
     const r = await run(bin, ['auth', 'status'], { env: childEnv(account), cwd: HOME, signal: AbortSignal.timeout(20000) }).catch(() => null);
     if (r) {
-      try { j = JSON.parse(r.stdout.trim().split('\n').filter(Boolean).pop()); } catch {}
+      j = parseAuthJson(r.stdout) || parseAuthJson(r.stderr);
       loggedIn = j && typeof j.loggedIn === 'boolean' ? j.loggedIn : (j && j.authMethod ? j.authMethod !== 'none' : r.code === 0);
     }
   }
@@ -457,7 +488,8 @@ function login(account, { email, onOutput, signal } = {}) {
   fs.mkdirSync(configDir(account), { recursive: true });
   const args = ['auth', 'login'];
   if (email) args.push('--email', email);
-  return run(bin, args, { env: childEnv(account), cwd: HOME, onLine: onOutput, signal }).then((r) => {
+  const feed = onOutput ? (s) => onOutput(String(s || '').replace(ANSI_RE, '')) : undefined;
+  return run(bin, args, { env: childEnv(account), cwd: HOME, onLine: feed, onStderr: feed, onChunk: feed, signal }).then((r) => {
     if (signal && signal.aborted) throw new Error('Sign-in cancelled');
     if (r.code !== 0) throw new Error(truncate(r.stderr || r.stdout || 'Sign-in did not finish', 300));
     return authStatus(account);
@@ -519,4 +551,4 @@ async function prompt(account, { sessionId, cwd, text, onText, signal, model, ex
   return { text: final || acc, sessionId: newSession, usage: usageOut };
 }
 
-module.exports = { orgOf, internalSessions, list, entityFor, sessionFiles, desktopList, desktopEntity, parseSession, transcript, subagentFile, subagentTranscript, subagentInfo, usage, detect, prompt, MODELS, modelName, configDir, childEnv, authStatus, login, logout };
+module.exports = { orgOf, internalSessions, list, entityFor, sessionFiles, desktopList, desktopEntity, parseSession, transcript, subagentFile, subagentTranscript, subagentInfo, usage, detect, prompt, MODELS, modelName, configDir, childEnv, authStatus, login, logout, parseAuthJson, extractAuthUrl };

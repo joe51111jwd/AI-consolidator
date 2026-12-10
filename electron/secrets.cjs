@@ -15,6 +15,7 @@ const db = require('./db.cjs');
 const cache = new Map();
 const unread = new Set();   // keys saved in the db that the Keychain wouldn't decrypt yet
 const writes = new Set();   // saves still being encrypted, so quitting can wait for them
+const readyListeners = new Set();
 const RETRY_MS = 60000;
 let warming = null;
 let lastWarm = 0;
@@ -31,11 +32,23 @@ async function decryptAll() {
   }
   lastWarm = Date.now();
   if (unread.size) onLocked([...unread]);
+  for (const fn of readyListeners) { try { fn({ unlocked: cache.size, locked: [...unread] }); } catch {} }
 }
 
 function warm() {
   if (!warming) warming = decryptAll().finally(() => { warming = null; });
   return warming;
+}
+
+// Wait for an in-flight warm() (bounded, so a blocked macOS Keychain prompt never hangs the app).
+function ready(ms = 4000) {
+  if (!warming) return Promise.resolve();
+  return Promise.race([warming.catch(() => {}), new Promise((r) => setTimeout(r, ms))]);
+}
+
+function onReady(fn) {
+  readyListeners.add(fn);
+  return () => readyListeners.delete(fn);
 }
 
 // Called when saved sign-ins can't be read (the Keychain prompt was denied or dismissed).
@@ -63,6 +76,8 @@ function get(key) {
   return null;
 }
 function has(key) { return cache.has(key) || !!db.get('SELECT 1 AS x FROM secrets WHERE key = ?', key); }
+function isLocked(key) { return unread.has(key) || (has(key) && !cache.has(key)); }
+function lockedKeys() { return [...unread]; }
 
 // Where saved keys are kept, in words for Settings.
 function where() {
@@ -81,4 +96,4 @@ function flush(ms = 3000) {
   return Promise.race([Promise.allSettled([...writes]), new Promise((r) => setTimeout(r, ms))]);
 }
 
-module.exports = { set, get, has, warm, flush, onUnreadable, where };
+module.exports = { set, get, has, isLocked, lockedKeys, warm, ready, onReady, flush, onUnreadable, where };

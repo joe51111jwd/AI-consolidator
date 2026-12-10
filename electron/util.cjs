@@ -39,21 +39,37 @@ function exists(p) {
 function fixPath() {
   if (IS_WIN) {
     const parts = (process.env.PATH || '').split(';').filter(Boolean);
-    for (const e of [path.join(HOME, '.local', 'bin'), path.join(appDataDir(), 'npm')]) if (!parts.includes(e)) parts.push(e);
+    for (const e of [path.join(HOME, '.local', 'bin'), path.join(HOME, '.claude', 'bin'), path.join(appDataDir(), 'npm')]) if (!parts.includes(e)) parts.push(e);
     process.env.PATH = parts.join(';');
     return;
   }
+  const shell = process.env.SHELL || '/bin/zsh';
+  for (const flags of [['-ilc'], ['-lc']]) {
+    try {
+      const out = execFileSync(shell, [...flags, 'printf "__SBPATH__%s__SBPATH__" "$PATH"'], {
+        encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const m = out.match(/__SBPATH__(.*)__SBPATH__/);
+      // Keep what we were started with first, then add the login shell's PATH (an app opened from
+      // the Dock gets a bare PATH, so this is how we find `claude`, `codex`, `node` and `git`).
+      if (m && m[1]) { process.env.PATH = [process.env.PATH || '', m[1]].filter(Boolean).join(':'); break; }
+    } catch { /* try next fallback */ }
+  }
+  const nvmBins = [];
   try {
-    const shell = process.env.SHELL || '/bin/zsh';
-    const out = execFileSync(shell, ['-ilc', 'printf "__SBPATH__%s__SBPATH__" "$PATH"'], {
-      encoding: 'utf8', timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    const m = out.match(/__SBPATH__(.*)__SBPATH__/);
-    // Keep what we were started with first, then add the login shell's PATH (an app opened from
-    // the Dock gets a bare PATH, so this is how we find `claude`, `codex`, `node` and `git`).
-    if (m && m[1]) process.env.PATH = [process.env.PATH || '', m[1]].filter(Boolean).join(':');
-  } catch { /* keep existing PATH */ }
-  const extra = [path.join(HOME, '.local/bin'), path.join(HOME, '.claude/local'), path.join(HOME, '.npm-global/bin'), path.join(HOME, '.bun/bin'), path.join(HOME, '.volta/bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
+    const nvmRoot = path.join(HOME, '.nvm', 'versions', 'node');
+    if (exists(nvmRoot)) {
+      const vers = fs.readdirSync(nvmRoot).sort().reverse();
+      for (const v of vers.slice(0, 3)) nvmBins.push(path.join(nvmRoot, v, 'bin'));
+    }
+  } catch {}
+  const extra = [
+    path.join(HOME, '.local/bin'), path.join(HOME, '.claude/local'), path.join(HOME, '.claude/bin'),
+    path.join(HOME, '.npm-global/bin'), path.join(HOME, '.bun/bin'), path.join(HOME, '.volta/bin'),
+    path.join(HOME, '.fnm/current/bin'), path.join(HOME, '.asdf/shims'), path.join(HOME, '.mise/shims'),
+    ...nvmBins,
+    '/opt/homebrew/bin', '/opt/homebrew/sbin', '/usr/local/bin', '/usr/bin', '/bin',
+  ];
   const parts = (process.env.PATH || '').split(':').filter(Boolean);
   for (const e of extra) if (!parts.includes(e)) parts.push(e);
   process.env.PATH = [...new Set(parts)].join(':');
@@ -136,8 +152,8 @@ function uid(prefix = '') {
   return prefix + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 }
 
-// Spawn a process, stream stdout lines to onLine, resolve with {code, stdout, stderr}.
-function run(cmd, args, { cwd, env, input, onLine, signal } = {}) {
+// Spawn a process, stream stdout lines to onLine (and optional stderr lines / raw chunks), resolve with {code, stdout, stderr}.
+function run(cmd, args, { cwd, env, input, onLine, onStderr, onChunk, signal } = {}) {
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -148,19 +164,29 @@ function run(cmd, args, { cwd, env, input, onLine, signal } = {}) {
         ? spawn(shim.cmd, shim.args, { cwd, env: full, stdio: ['pipe', 'pipe', 'pipe'], windowsVerbatimArguments: true, windowsHide: true })
         : spawn(cmd, args, { cwd, env: full, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } catch (e) { return reject(e); }
-    let stdout = '', stderr = '', buf = '';
+    let stdout = '', stderr = '', buf = '', errBuf = '';
     child.stdout.on('data', (d) => {
       const s = d.toString(); stdout += s; buf += s;
+      if (onChunk) onChunk(s);
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
         if (onLine && line.trim()) onLine(line);
       }
     });
-    child.stderr.on('data', (d) => { stderr += d.toString(); });
+    child.stderr.on('data', (d) => {
+      const s = d.toString(); stderr += s; errBuf += s;
+      if (onChunk) onChunk(s);
+      let i;
+      while ((i = errBuf.indexOf('\n')) >= 0) {
+        const line = errBuf.slice(0, i); errBuf = errBuf.slice(i + 1);
+        if (onStderr && line.trim()) onStderr(line);
+      }
+    });
     child.on('error', reject);
     child.on('close', (code) => {
       if (buf.trim() && onLine) onLine(buf);
+      if (errBuf.trim() && onStderr) onStderr(errBuf);
       resolve({ code, stdout, stderr });
     });
     // Aborting stops the process: SIGTERM first so it can save its work, SIGKILL if it hangs on.

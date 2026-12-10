@@ -60,6 +60,7 @@ function saveAccount(a) {
   id, a.kind, a.label, a.color || (prev && prev.color) || PALETTE[n % PALETTE.length], JSON.stringify(a.config || {}), Date.now());
   for (const [k, v] of Object.entries(a.secrets || {})) if (v) secrets.set(secretKey(a.kind, id, k), v);
   invalidate();
+  emit({ type: 'account-saved', id, kind: a.kind });
   return id;
 }
 function secretKey(kind, id, k) {
@@ -95,10 +96,14 @@ async function claudeLogin(id, { email } = {}) {
   if (logins.has(id)) logins.get(id).abort();
   const ctl = new AbortController(); logins.set(id, ctl);
   emit({ type: 'auth', accountId: id, phase: 'waiting' });
+  let lastUrl = null;
   try {
     const st = await claudeCode.login(a, {
       email, signal: ctl.signal,
-      onOutput: (line) => { const m = line.match(/https:\/\/(?:claude\.ai|console\.anthropic\.com|platform\.claude\.com)\/\S+/); if (m) emit({ type: 'auth', accountId: id, phase: 'waiting', url: m[0] }); },
+      onOutput: (line) => {
+        const u = claudeCode.extractAuthUrl(line);
+        if (u && u !== lastUrl) { lastUrl = u; emit({ type: 'auth', accountId: id, phase: 'waiting', url: u }); }
+      },
     });
     setAuth(id, st); invalidate();
     emit({ type: 'auth', accountId: id, phase: 'done', status: st });
@@ -910,6 +915,63 @@ function mcpConfigPath() {
   return mcpPathMemo;
 }
 
+async function gmailConnect(id) {
+  const a = account(id);
+  if (!a || a.kind !== 'gmail') throw new Error('Not a Gmail account');
+  emit({ type: 'gmail-auth', accountId: id, phase: 'waiting' });
+  try {
+    const email = await gmail.connect(a, {
+      onUrl: (url) => emit({ type: 'gmail-auth', accountId: id, phase: 'waiting', url }),
+    });
+    const cur = account(id);
+    if (cur) { cur.config.email = email; saveAccount(cur); }
+    emit({ type: 'gmail-auth', accountId: id, phase: 'done', email });
+    emit({ type: 'entities-changed' });
+    return email;
+  } catch (e) {
+    emit({ type: 'gmail-auth', accountId: id, phase: 'error', error: e.message });
+    throw e;
+  }
+}
+
+function gmailConnectCancel(id) {
+  return gmail.connectCancel(id);
+}
+
+async function testAccount(id) {
+  const a = account(id);
+  if (!a) throw new Error('Account not found');
+  switch (a.kind) {
+    case 'claude-code': {
+      const st = await claudeStatus(id);
+      return { ok: !!st.loggedIn, detail: st.loggedIn ? (st.email ? `Signed in as ${st.email}` : 'Signed in') : (st.cli ? 'Not signed in' : 'Claude CLI not found') };
+    }
+    case 'cursor':
+      return cursor.test(a);
+    case 'anthropic-api':
+    case 'openai-compatible':
+      return apiChat.test(a);
+    case 'granola': {
+      const st = granola.status(a);
+      return { ok: st.found, detail: st.found ? `${st.meetings} meetings (${st.name})` : 'Granola cache not found' };
+    }
+    case 'codex': {
+      const bin = (a.config && a.config.bin) || which('codex');
+      return { ok: !!bin, detail: bin ? 'Codex CLI found' : 'Codex CLI not found' };
+    }
+    case 'grok-bot': {
+      const st = grokbot.status();
+      return { ok: st.installed && st.cache, detail: st.installed ? `${st.bots} bots` : 'Grok Bot app not found' };
+    }
+    case 'gmail': {
+      const ok = secrets.has(`gmail:${a.id}:refresh`);
+      return { ok, detail: ok ? (a.config.email || 'Connected') : 'Not connected' };
+    }
+    default:
+      return { ok: true, detail: 'Configured' };
+  }
+}
+
 module.exports = {
   events, accounts, publicAccount, account, saveAccount, deleteAccount, firstRunSetup, onboardingFound,
   claudeStatus, claudeLogin, claudeLoginCancel, claudeLogout,
@@ -918,6 +980,6 @@ module.exports = {
   brain, setBrain, appendBrain, saveOutput, saveNote, deleteEntity,
   board, saveBoard, deleteBoardNodes,
   clients, saveClient, due, suggestions, usageSummary, chief, chiefHistory, pickAccount, addFinder, addExtraEntities, requestRegroup, use,
-  gmailConnect: (id) => gmail.connect(account(id)).then((email) => { const a = account(id); a.config.email = email; saveAccount(a); return email; }),
+  gmailConnect, gmailConnectCancel, testAccount,
   BRAIN,
 };

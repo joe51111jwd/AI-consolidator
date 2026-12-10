@@ -41,8 +41,12 @@ async function sse(r, onEvent) {
 
 // One completion over a message list. Used by chats and by the overall agent.
 async function complete(account, { system, messages, onText, signal }) {
+  await secrets.ready(4000);
   const key = secrets.get(`api:${account.id}:key`);
-  if (!key) throw new Error(`Add an API key for ${account.label}`);
+  if (!key) {
+    if (secrets.isLocked(`api:${account.id}:key`)) throw new Error(`API key for ${account.label} is locked in your Keychain/keyring.`);
+    throw new Error(`Add an API key for ${account.label}`);
+  }
   let acc = ''; let usage = { input: 0, output: 0 };
   if (account.kind === 'anthropic-api') {
     const r = await fetch('https://api.anthropic.com/v1/messages', {
@@ -74,6 +78,27 @@ async function complete(account, { system, messages, onText, signal }) {
   return { text: acc, usage };
 }
 
+async function test(account) {
+  await secrets.ready(4000);
+  const key = secrets.get(`api:${account.id}:key`);
+  if (!key) throw new Error(`Add an API key for ${account.label} first.`);
+  if (account.kind === 'anthropic-api') {
+    const r = await fetch('https://api.anthropic.com/v1/models?limit=1', {
+      signal: AbortSignal.timeout(12000),
+      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+    });
+    if (!r.ok) throw new Error(`Anthropic API ${r.status}: ${truncate(await r.text(), 200)}`);
+    return { ok: true, detail: 'Anthropic API key verified' };
+  }
+  const base = (account.config.baseUrl || 'https://api.x.ai/v1').replace(/\/$/, '');
+  const r = await fetch(`${base}/models`, {
+    signal: AbortSignal.timeout(12000),
+    headers: { authorization: `Bearer ${key}` },
+  });
+  if (!r.ok) throw new Error(`API ${r.status}: ${truncate(await r.text(), 200)}`);
+  return { ok: true, detail: 'API key verified' };
+}
+
 async function prompt(account, { chatId, text, onText, signal, system }) {
   if (!chatId) chatId = newChat(account, truncate(text, 60));
   db.exec('INSERT INTO chat_messages(id, chat_id, role, content, ts) VALUES(?,?,?,?,?)', uid('m'), chatId, 'user', text, Date.now());
@@ -92,4 +117,4 @@ function usage(account) {
   return w;
 }
 
-module.exports = { listChats, transcript, prompt, complete, usage, newChat };
+module.exports = { listChats, transcript, prompt, complete, test, usage, newChat };

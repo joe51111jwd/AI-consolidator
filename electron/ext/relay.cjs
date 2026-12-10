@@ -240,9 +240,15 @@ hub.use({ decorate, dispatch, transcript, canPrompt: (id) => id.startsWith('rl:'
 
 // ---------- talking to the relay ----------
 async function request(method, path, body) {
+  await secrets.ready(4000);
   const base = url();
   const token = secrets.get(APP_TOKEN);
-  if (!base || !token) throw new Error('Add the relay URL and app token first.');
+  if (!base || !token) {
+    if (base && secrets.isLocked(APP_TOKEN)) {
+      throw new Error('The saved Relay app token is locked in your Keychain/keyring. Allow Switchboard access and try again.');
+    }
+    throw new Error('Add the relay URL and app token first.');
+  }
   let r;
   try {
     r = await fetch(base + path, {
@@ -327,6 +333,47 @@ function normalize(u) {
   return `${x.origin}${x.pathname.replace(/\/+$/, '')}`;
 }
 
+// Parse pasted relay-setup.json, Vercel .env blocks (APP_TOKEN=..., BOT_TOKEN=..., RELAY_URL=...),
+// or plain text containing the relay URL and tokens so setup is a single paste.
+function parseSetupText(text) {
+  const raw = String(text || '').trim();
+  if (!raw) throw new Error('Paste your relay-setup.json or Vercel .env lines first.');
+  const out = {};
+  if (raw.startsWith('{')) {
+    try {
+      const j = JSON.parse(raw);
+      const u = j.url || j.relayUrl || j.RELAY_URL || j.SWITCHBOARD_RELAY_URL;
+      const appTok = j.appToken || j.APP_TOKEN || j.app_token;
+      const botTok = j.botToken || j.BOT_TOKEN || j.bot_token;
+      if (u) out.url = normalize(u);
+      if (typeof appTok === 'string' && appTok.trim()) out.appToken = appTok.trim();
+      if (typeof botTok === 'string' && botTok.trim()) out.botToken = botTok.trim();
+      if (out.url || out.appToken || out.botToken) return out;
+    } catch {}
+  }
+  const unquote = (v) => String(v || '').trim().replace(/^(['"])(.*)\1$/, '$2').trim();
+  for (const line of raw.split(/\r?\n/)) {
+    const clean = line.trim().replace(/^export\s+/, '');
+    if (!clean || clean.startsWith('#')) continue;
+    const m = clean.match(/^([A-Za-z0-9_.-]+)\s*[:=]\s*(.+)$/);
+    if (!m) continue;
+    const k = m[1].toUpperCase().replace(/-/g, '_');
+    const v = unquote(m[2]);
+    if (!v) continue;
+    if (k === 'APP_TOKEN' || k === 'APPTOKEN') out.appToken = v;
+    else if (k === 'BOT_TOKEN' || k === 'BOTTOKEN' || k === 'SWITCHBOARD_RELAY_TOKEN') out.botToken = v;
+    else if (k === 'RELAY_URL' || k === 'SWITCHBOARD_RELAY_URL' || k === 'URL' || k === 'MCP_URL') out.url = normalize(v);
+  }
+  if (!out.url) {
+    const u = raw.match(/https?:\/\/[^\s"'<>]+/);
+    if (u) { try { out.url = normalize(u[0]); } catch {} }
+  }
+  if (!out.url && !out.appToken && !out.botToken) {
+    throw new Error('Could not find a Relay URL, APP_TOKEN, or BOT_TOKEN in what you pasted.');
+  }
+  return out;
+}
+
 // Each app that has reached Switchboard through the connector, with when it was last heard from.
 function connectedApps() {
   const out = { ...(db.getSetting('relayApps', {}) || {}) };
@@ -340,6 +387,7 @@ function status() {
   return {
     url: u, mcpUrl: u ? `${u}/mcp` : '', enabled: on(), active: enabled(),
     hasToken: secrets.has(APP_TOKEN), hasBotToken: secrets.has(BOT_TOKEN),
+    tokenLocked: secrets.isLocked(APP_TOKEN), botTokenLocked: secrets.isLocked(BOT_TOKEN),
     lastSync: db.getSetting('relaySync', null), agents: list, apps: connectedApps(),
   };
 }
@@ -376,18 +424,81 @@ async function configure({ url: u, appToken, botToken, enabled: en } = {}) {
   if (en !== undefined) db.setSetting('relayEnabled', !!en);
   schedule();
   changed();
+  emit({ type: 'relay', status: status() });
   if (enabled()) await sync().catch(() => {});
   return status();
 }
 
 async function test() {
   const h = await request('GET', '/api/health');
-  return { ok: true, storage: h.storage, warnings: Array.isArray(h.warnings) ? h.warnings : [] };
+  await secrets.ready(4000);
+  const bot = secrets.get(BOT_TOKEN);
+  let botToken = 'missing';
+  let botError = null;
+  if (!bot) {
+    if (secrets.isLocked(BOT_TOKEN)) {
+      botToken = 'locked';
+      botError = 'The saved agent token (BOT_TOKEN) is locked in your Keychain/keyring.';
+    }
+  } else {
+    try {
+      const r = await fetch(`${url()}/mcp`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(10000),
+        headers: {
+          Authorization: `Bearer ${bot}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      });
+      if (r.ok) {
+        botToken = 'ok';
+      } else if (r.status === 401) {
+        botToken = 'invalid';
+        botError = 'The relay refused your agent token (BOT_TOKEN). Make sure it matches BOT_TOKEN on Vercel, not APP_TOKEN.';
+      } else if (r.status === 406) {
+        botToken = 'error';
+        botError = 'The relay rejected the MCP request (406). Redeploy the latest relay/ code to Vercel.';
+      } else {
+        botToken = 'error';
+        botError = `The relay MCP endpoint answered ${r.status}.`;
+      }
+    } catch (e) {
+      botToken = 'error';
+      botError = `Couldn't reach /mcp${e.cause && e.cause.code ? ` (${e.cause.code})` : ''}.`;
+    }
+  }
+  return {
+    ok: true,
+    storage: h.storage,
+    warnings: Array.isArray(h.warnings) ? h.warnings : [],
+    botToken,
+    botError,
+  };
+}
+
+async function importText(text) {
+  const parsed = parseSetupText(text);
+  const hasUrl = !!(parsed.url || url());
+  const hasApp = !!(parsed.appToken || secrets.has(APP_TOKEN));
+  await configure({
+    url: parsed.url !== undefined ? parsed.url : undefined,
+    appToken: parsed.appToken !== undefined ? parsed.appToken : undefined,
+    botToken: parsed.botToken !== undefined ? parsed.botToken : undefined,
+    enabled: hasUrl && hasApp ? true : undefined,
+  });
+  let check = null;
+  if (url() && secrets.has(APP_TOKEN)) {
+    check = await test().catch((e) => ({ ok: false, error: e.message }));
+  }
+  return { status: status(), check, parsed: { url: !!parsed.url, appToken: !!parsed.appToken, botToken: !!parsed.botToken } };
 }
 
 // Copies a setup line with {MCP} (the connector address) and {TOKEN} (the agent token) filled in
 // here, so the token never reaches the window. Without a saved token it stays a placeholder.
-function copy(template) {
+async function copy(template) {
+  await secrets.ready(2000);
   const t = secrets.get(BOT_TOKEN);
   const mcp = url() ? `${url()}/mcp` : 'https://<your-relay>.vercel.app/mcp';
   require('electron').clipboard.writeText(String(template || '').replaceAll('{MCP}', mcp).replaceAll('{TOKEN}', t || '<BOT_TOKEN>'));
@@ -396,17 +507,26 @@ function copy(template) {
 
 module.exports = {
   // For ext/cloud.cjs, which pulls cloud sessions through the same relay and token.
-  request, enabled, status,
+  request, enabled, status, parseSetupText, normalize,
   handlers: {
     'relay:status': () => status(),
     'relay:configure': (opts) => configure(opts || {}),
     'relay:test': () => test(),
     'relay:sync': () => sync(),
     'relay:copy': (template) => copy(template),
+    'relay:importText': (text) => importText(text),
   },
   start() {
-    importSetup().catch((e) => console.error('relay setup import:', e.message));
-    schedule();
-    sync().catch(() => {});
+    const boot = async () => {
+      await secrets.ready(5000);
+      await importSetup().catch((e) => console.error('relay setup import:', e.message));
+      schedule();
+      if (enabled()) sync().catch(() => {});
+    };
+    boot();
+    secrets.onReady(() => {
+      schedule();
+      if (enabled()) sync().catch(() => {});
+    });
   },
 };

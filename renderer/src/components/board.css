@@ -362,6 +362,7 @@
 .board .card.v2 .card-steps .step { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .board .card.v2 .card-steps .step b { font-weight: 550; color: #8A8A93; margin-right: 5px; }
 .board .react-flow__node:hover > .card.v2 .card-more { grid-template-rows: 1fr; opacity: 1; margin-top: 0; transition-delay: .12s; }
+.board .react-flow__node:hover > .card.v2.needs-you .card-more { grid-template-rows: 1fr; opacity: 1; margin-top: 0; transition: opacity .1s ease; transition-delay: 0s; }
 .board .react-flow__node.selected > .card.v2 .card-more,
 .board .react-flow__node > .card.v2:focus-within .card-more,
 .board .card.v2.sized .card-more { grid-template-rows: 1fr; opacity: 1; margin-top: 0; transition-delay: 0s; }

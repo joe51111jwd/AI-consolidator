@@ -1,4 +1,4 @@
-import React, { memo, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Bot } from 'lucide-react';
 import { useStore } from '../../lib/store';
 import { Account, Entity, Run } from '../../lib/api';
@@ -183,15 +183,22 @@ export function GroupLogo({ g }: { g: Group }) {
 export const Row = memo(function Row({ it, tour }: { it: Item; tour?: string }) {
   const [hot, setHot] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { e } = it;
   const canReply = PROMPTABLE(e.id) && !e.meta?.readOnly;
-  const cool = () => { if (!ref.current?.contains(document.activeElement)) setHot(false); };
+  const clearHover = () => { if (hoverTimer.current) { clearTimeout(hoverTimer.current); hoverTimer.current = null; } };
+  useEffect(() => clearHover, []);
+  const warm = () => {
+    clearHover();
+    hoverTimer.current = setTimeout(() => { hoverTimer.current = null; setHot(true); }, 180);
+  };
+  const cool = () => { clearHover(); if (!ref.current?.contains(document.activeElement)) setHot(false); };
   return (
     <div ref={ref} className={`lv-row ${it.running ? 'running' : ''} ${it.attn ? 'attn' : ''} ${hot ? 'hot' : ''}`}
       data-testid="live-row" data-id={e.id} data-tour={tour} role="button" tabIndex={0}
-      onClick={() => useStore.getState().open(e.id)}
+      onClick={() => { clearHover(); useStore.getState().open(e.id); }}
       onKeyDown={(ev) => { if (ev.key === 'Enter' && ev.target === ev.currentTarget) useStore.getState().open(e.id); }}
-      onMouseEnter={() => setHot(true)} onMouseLeave={cool}
+      onMouseEnter={warm} onMouseLeave={cool}
       onBlur={(ev) => { if (!ev.currentTarget.contains(ev.relatedTarget as Node) && !ev.currentTarget.matches(':hover')) setHot(false); }}>
       <span className="lv-logo">{<RowLogo it={it} />}</span>
       <div className="lv-body">

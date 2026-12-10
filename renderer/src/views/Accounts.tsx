@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, LogIn, LogOut, Trash2, Copy, X, KeyRound, Check, RefreshCw, Terminal, ExternalLink, TriangleAlert, ChevronRight, Compass } from 'lucide-react';
+import {
+  Plus, LogIn, LogOut, Trash2, Copy, X, KeyRound, Check, RefreshCw, Terminal,
+  ExternalLink, TriangleAlert, ChevronRight, Compass, FolderOpen, Plug, Upload, ShieldCheck,
+} from 'lucide-react';
 import { useStore } from '../lib/store';
-import { api, Account, ClaudeAuth } from '../lib/api';
+import { api, Account, ClaudeAuth, ConnectionsCheck, GranolaStatus } from '../lib/api';
 import { SOURCE, tokens } from '../lib/format';
 import { AgentLogo } from '../components/Logos';
 import { useTour } from '../components/Tour';
@@ -9,7 +12,7 @@ import RelaySettings from '../components/RelaySettings';
 import NotifySettings from '../components/NotifySettings';
 import ContextSettings from '../components/ContextSettings';
 import ClaudeAiImport from '../components/ClaudeAiImport';
-import { CONNECT_APPS, ConnectApp, ConnectState, ConnectSteps, useRelay } from '../components/ConnectAgents';
+import { CONNECT_APPS, ConnectApp, ConnectState, ConnectSteps, openRelaySetup, useConnectAgents, useRelay } from '../components/ConnectAgents';
 import { HERE, isMac, isWindows } from '../lib/platform';
 
 type Kind = { kind: string; label: string; blurb: string };
@@ -105,13 +108,27 @@ function ClaudeSignIn({ a, all }: { a: Account; all: Account[] }) {
 // Folders this Claude account is dedicated to: new work started in them always uses it.
 function Dedicated({ a, map, onChange }: { a: Account; map: Record<string, string>; onChange: (m: Record<string, string>) => void }) {
   const [dir, setDir] = useState('');
+  const [expanded, setExpanded] = useState(false);
   const mine = Object.entries(map).filter(([, id]) => id === a.id).map(([p]) => p);
-  const add = () => {
-    const p = dir.trim().replace(/\/+$/, '');
+  const add = (value?: string) => {
+    const p = (value ?? dir).trim().replace(/\/+$/, '');
     if (!p) return;
     onChange({ ...map, [p]: a.id }); setDir('');
   };
+  const browse = async () => {
+    const picked = await api.pickFolder().catch(() => null);
+    if (picked?.path) add(picked.path);
+  };
   const remove = (p: string) => { const m = { ...map }; delete m[p]; onChange(m); };
+  if (!mine.length && !expanded) {
+    return (
+      <div className="dedicated" data-testid={`dedicated-${a.id}`}>
+        <button className="disclose" style={{ padding: '2px 0' }} onClick={() => setExpanded(true)}>
+          <FolderOpen size={12} />Assign dedicated folders…
+        </button>
+      </div>
+    );
+  }
   return (
     <div className="dedicated" data-testid={`dedicated-${a.id}`}>
       <div className="hint">Dedicated to {mine.length ? '' : 'no folders yet. New work in a folder added here always uses this account.'}</div>
@@ -120,8 +137,56 @@ function Dedicated({ a, map, onChange }: { a: Account; map: Record<string, strin
       ))}</div>}
       <div style={{ display: 'flex', gap: 6 }}>
         <input className="mono" style={{ flex: 1, minWidth: 0 }} placeholder="~/Projects/client-site" value={dir} onChange={(e) => setDir(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') add(); }} />
-        <button className="btn" disabled={!dir.trim()} onClick={add}><Plus size={13} />Add folder</button>
+        <button className="btn ghost" title="Pick folder" onClick={browse}><FolderOpen size={13} /></button>
+        <button className="btn" disabled={!dir.trim()} onClick={() => add()}><Plus size={13} />Add folder</button>
       </div>
+    </div>
+  );
+}
+
+// Live cache check for a Granola card so the user knows immediately if meetings are being read.
+function GranolaCardStatus({ a }: { a: Account }) {
+  const [st, setSt] = useState<GranolaStatus | null>(null);
+  useEffect(() => { api.granolaStatus(a.id).then(setSt).catch(() => {}); }, [a.id, a.config?.path]);
+  if (!st) return null;
+  return (
+    <div className="signin-row" data-testid={`granola-status-${a.id}`}>
+      {st.found ? (
+        <>
+          <span className="chip green"><Check size={11} />Connected</span>
+          <span className="who">{st.meetings} meeting{st.meetings === 1 ? '' : 's'}{st.name ? ` · ${st.name}` : ''}</span>
+        </>
+      ) : (
+        <>
+          <span className="chip amber"><TriangleAlert size={11} />Cache not found</span>
+          <span className="who">Open Granola once or pick its cache file in Edit.</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+// Live key test button for Cursor & API key cards.
+function ApiKeyTest({ a }: { a: Account }) {
+  const [busy, setBusy] = useState(false);
+  const [res, setRes] = useState<{ ok: boolean; detail: string } | null>(null);
+  const test = async () => {
+    setBusy(true); setRes(null);
+    try { setRes(await api.testAccount(a.id)); }
+    catch (e: any) { setRes({ ok: false, detail: e.message }); }
+    setBusy(false);
+  };
+  return (
+    <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+      <button className="btn" disabled={busy || !a.secrets?.key} onClick={test}>
+        <RefreshCw size={12} className={busy ? 'spin' : ''} />Test key
+      </button>
+      {res && (
+        <span className={`chip ${res.ok ? 'green' : 'amber'}`} title={res.detail}>
+          {res.ok ? <Check size={11} /> : <TriangleAlert size={11} />}{res.ok ? res.detail : 'Failed'}
+        </span>
+      )}
+      {res && !res.ok && <span className="hint" style={{ color: 'var(--red)', width: '100%' }}>{res.detail}</span>}
     </div>
   );
 }
@@ -129,28 +194,82 @@ function Dedicated({ a, map, onChange }: { a: Account; map: Record<string, strin
 type GrokStatus = { enabled: boolean; installed: boolean; running: boolean; signedIn: boolean; bots: number; cache: boolean };
 
 // A bot is added by adding the Switchboard connector to it: it counts once it has connected.
-function AddBot({ app, hasAccount, onDone, onBack }: { app: ConnectApp; hasAccount: boolean; onDone: () => void; onBack: () => void }) {
-  const { st, loaded } = useRelay(true);
+function AddBot({ app, hasAccount, onDone, onBack, onSetupRelay }: { app: ConnectApp; hasAccount: boolean; onDone: () => void; onBack: () => void; onSetupRelay: () => void }) {
+  const { st, loaded, setSt } = useRelay(true);
   const notify = useStore((s) => s.notify);
+  const [busy, setBusy] = useState(false);
+  const [botToken, setBotToken] = useState('');
   const on = !!st?.apps?.[app.id];
+  const syncFailed = !!(st?.active && st?.lastSync && !st.lastSync.ok);
   const finish = async () => {
     try {
       if (app.id === 'grok-bot' && !hasAccount) await api.saveAccount({ kind: 'grok-bot', label: 'Grok Bot', config: {} });
     } catch (e: any) { notify(e.message); return; }
     onDone(); notify(`${app.label} connected`);
   };
+  const connectCursorLocal = async () => {
+    setBusy(true);
+    try {
+      await api.localMcpInstall('cursor', { mode: 'local' });
+      onDone();
+      notify('Connected Cursor locally via ~/.cursor/mcp.json. Reload Cursor to use Switchboard tools.');
+    } catch (e: any) { notify(e.message); }
+    setBusy(false);
+  };
+  const turnOn = async () => {
+    setBusy(true);
+    try { setSt(await api.call('relay:configure', { enabled: true })); }
+    catch (e: any) { notify(e.message); }
+    setBusy(false);
+  };
+  const saveBotToken = async () => {
+    if (!botToken.trim()) return;
+    setBusy(true);
+    try { setSt(await api.call('relay:configure', { botToken: botToken.trim() })); setBotToken(''); notify('Agent token saved'); }
+    catch (e: any) { notify(e.message); }
+    setBusy(false);
+  };
+
   if (loaded && !st?.url) return (
     <div className="form" data-testid="add-bot">
-      <p className="hint">Bots connect through your Switchboard Relay, which isn't set up yet. Set it up under Connections on this page, then add the bot.</p>
-      <div style={{ display: 'flex', gap: 8 }}><button className="btn" onClick={onBack}>Back</button></div>
+      <p className="hint">Cloud &amp; remote bots connect through Switchboard Relay, which isn't set up yet. Set it up under Connections on this page, then come back here.</p>
+      {app.id === 'cursor' && (
+        <div className="well" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span style={{ flex: 1 }}>Using Cursor on {HERE}? You can connect it directly in 1 click without Relay.</span>
+          <button className="btn primary" disabled={busy} onClick={connectCursorLocal}>Connect locally</button>
+        </div>
+      )}
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button className="btn primary" onClick={onSetupRelay}>Set up Relay</button>
+        <button className="btn" onClick={onBack}>Back</button>
+      </div>
     </div>
   );
   return (
     <div className="form" data-testid="add-bot">
       <p className="hint">Add the Switchboard connector in {app.label}. It shows up here the moment it connects.</p>
+      {st && !st.active && (
+        <div className="well" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ flex: 1, color: 'var(--amber)' }}>Switchboard Relay is switched off, so connections won't appear yet.</span>
+          {st.hasToken && <button className="btn primary" disabled={busy} onClick={turnOn}>Turn Relay on</button>}
+        </div>
+      )}
+      {syncFailed && (
+        <div className="well err" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <span style={{ flex: 1 }}>{st?.lastSync?.error || 'Relay sync failed'}</span>
+          <button className="btn" onClick={onSetupRelay}>Fix Relay</button>
+        </div>
+      )}
       <ConnectSteps app={app} st={st} />
+      {st && !st.hasBotToken && (
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+          <input type="password" className="mono" style={{ flex: 1, minWidth: 0, border: '1px solid var(--line-2)', borderRadius: 9, padding: '6px 10px', background: 'var(--card)' }}
+            placeholder="Save BOT_TOKEN so Copy fills it in…" value={botToken} onChange={(e) => setBotToken(e.target.value)} />
+          <button className="btn" disabled={busy || !botToken.trim()} onClick={saveBotToken}>Save</button>
+        </div>
+      )}
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <ConnectState on={on} waiting />
+        <ConnectState on={on} waiting={!!st?.active && !syncFailed} />
         <span className="spacer" />
         <button className="btn" onClick={onBack}>Back</button>
         <button className="btn primary" data-testid="add-bot-done" disabled={!on} onClick={finish}>Done</button>
@@ -173,7 +292,7 @@ function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) =
 }
 
 export default function Accounts() {
-  const { accounts, entities, notify } = useStore();
+  const { accounts, entities, notify, connections, gmailAuth } = useStore();
   const [edit, setEdit] = useState<any | null>(null);
   const [advanced, setAdvanced] = useState(false);
   const [split, setSplit] = useState(true);
@@ -188,9 +307,15 @@ export default function Accounts() {
   const [gmailBusy, setGmailBusy] = useState<string | null>(null);
   const [confirmDel, setConfirmDel] = useState<string | null>(null);
   const [bus, setBus] = useState<{ tokenFile: string; port: string | null } | null>(null);
+  const [checkBusy, setCheckBusy] = useState(false);
+  const [checkReport, setCheckReport] = useState<ConnectionsCheck | null>(null);
   const sbPath = isWindows ? '~\\.switchboard\\bin\\sb.cmd' : '~/.switchboard/bin/sb';
   const [keysWhere, setKeysWhere] = useState('');
-  useEffect(() => { useStore.getState().refresh(true); api.getSetting('splitUsage', true).then(setSplit); api.detect().then((d) => setDetected(d.claude)); api.busInfo().then(setBus);
+  useEffect(() => {
+    useStore.getState().refresh(true);
+    api.getSetting('splitUsage', true).then(setSplit);
+    api.detect().then((d) => setDetected(d.claude));
+    api.busInfo().then(setBus);
     api.call('agentTools:get').then(setTools).catch(() => {});
     api.call('grokbot:status').then(setGrok).catch(() => {});
     api.call<string>('secrets:where').then(setKeysWhere).catch(() => {});
@@ -210,6 +335,26 @@ export default function Accounts() {
   const setGrokOn = async (on: boolean) => { try { setGrok(await api.call('grokbot:setEnabled', on)); refresh(); } catch (e: any) { notify(e.message); } };
   const refresh = () => useStore.getState().refresh(true);
 
+  const runHealthCheck = async () => {
+    setCheckBusy(true);
+    try {
+      const r = await api.connectionsCheck();
+      setCheckReport(r);
+      useStore.setState({ connections: r.summary });
+    } catch (e: any) { notify(e.message); }
+    setCheckBusy(false);
+  };
+
+  const retryUnlock = async () => {
+    setCheckBusy(true);
+    try {
+      const r = await api.retrySecrets();
+      await useStore.getState().refreshConnections();
+      notify(r.locked.length ? `${r.locked.length} saved key(s) still locked` : 'Saved keys unlocked');
+    } catch (e: any) { notify(e.message); }
+    setCheckBusy(false);
+  };
+
   const save = async () => {
     const { secretsIn, ...a } = edit;
     try { await api.saveAccount({ ...a, secrets: secretsIn }); } catch (e: any) { notify(e.message); return; }
@@ -225,19 +370,62 @@ export default function Accounts() {
   const field = (k: string) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setEdit({ ...edit, config: { ...edit.config, [k]: e.target.value } });
   const secret = (k: string) => (e: React.ChangeEvent<HTMLInputElement>) => setEdit({ ...edit, secretsIn: { ...edit.secretsIn, [k]: e.target.value } });
 
+  const issues = connections?.issues || [];
+
   return (
     <div className="page">
-      <div className="page-h">
+      <div className="page-h" style={{ flexWrap: 'wrap' }}>
         <span className="hint" data-testid="keys-where">{keysWhere}</span>
         <span className="spacer" />
+        <button className="btn" data-testid="accounts-check" disabled={checkBusy} onClick={runHealthCheck}>
+          <ShieldCheck size={14} className={checkBusy ? 'spin' : ''} />Check
+        </button>
+        <button className="btn" data-testid="accounts-connect" onClick={() => useConnectAgents.getState().set(true)}><Plug size={14} />Connect agents</button>
         <button className="btn" data-testid="accounts-tour" onClick={() => useTour.getState().start()}><Compass size={14} />Take the tour</button>
         <button className="btn primary" onClick={() => { setAdvanced(false); setEdit({ kind: '', config: {}, secretsIn: {} }); }}><Plus size={14} />Add account</button>
       </div>
+
+      {(issues.length > 0 || checkReport) && (
+        <div className={`well conn-banner ${issues.some((x) => x.severity === 'error') ? 'err' : ''}`} data-testid="connections-banner">
+          <div className="conn-banner-head">
+            {issues.length > 0
+              ? <><TriangleAlert size={14} /><b>{issues.length} connection {issues.length === 1 ? 'item needs' : 'items need'} attention</b></>
+              : <><Check size={14} style={{ color: 'var(--green)' }} /><b>All connections healthy</b></>}
+            <span className="spacer" />
+            {(connections?.lockedCount || 0) > 0 && (
+              <button className="btn" disabled={checkBusy} onClick={retryUnlock}>Retry unlock</button>
+            )}
+            {checkReport && (
+              <button className="icon-btn" style={{ width: 24, height: 24 }} title="Dismiss report" onClick={() => setCheckReport(null)}><X size={13} /></button>
+            )}
+          </div>
+          {issues.map((it) => (
+            <div key={`${it.kind}-${it.id}`} className="conn-banner-row">
+              <span className="conn-banner-lbl">{it.label}</span>
+              <span className="conn-banner-det">{it.detail}</span>
+            </div>
+          ))}
+          {checkReport && (
+            <div className="conn-report" data-testid="connections-report">
+              {checkReport.items.map((it) => (
+                <div key={it.id} className="conn-banner-row">
+                  <span className={`chip ${it.ok ? 'green' : 'amber'}`} style={{ height: 18, fontSize: 10.5 }}>
+                    {it.ok ? <Check size={10} /> : <TriangleAlert size={10} />}{it.label}
+                  </span>
+                  <span className="conn-banner-det">{it.detail}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="accounts-grid">
         {accounts.map((a) => {
           const u = usageOf(a.id); const src = SOURCE[a.kind] || { label: a.kind, color: '#888' };
           const sub = [src.label !== a.label && src.label, a.config.configDir, a.config.email].filter(Boolean).join(' · ');
+          const gmLive = a.kind === 'gmail' ? gmailAuth[a.id] : undefined;
+          const gmWaiting = a.kind === 'gmail' && (gmailBusy === a.id || gmLive?.phase === 'waiting');
           return (
             <div key={a.id} className="card acc-card" style={{ cursor: 'default', '--ring': a.color } as React.CSSProperties}>
               <div className="acc-head">
@@ -253,19 +441,34 @@ export default function Accounts() {
               {u && <div className="stats"><span><b>{tokens(u.h5)}</b> 5 hr</span><span><b>{tokens(u.d1)}</b> today</span><span><b>{tokens(u.d7)}</b> 7 days</span></div>}
               {a.kind === 'claude-code' && <ClaudeSignIn a={a} all={accounts} />}
               {a.kind === 'claude-code' && <Dedicated a={a} map={dedicated} onChange={saveDedicated} />}
+              {a.kind === 'granola' && <GranolaCardStatus a={a} />}
               {a.kind === 'grok-bot' && grok && (
                 <div className="hint">{!grok.installed ? (isMac ? 'Grok Bot app not found on this Mac.' : 'The Grok Bot app is only on macOS. Your bots can still reach Switchboard through the relay.') : !grok.enabled ? 'Connection off.' : `${grok.bots} bot${grok.bots === 1 ? '' : 's'} · ${grok.running ? (grok.signedIn ? 'app running' : 'app running, not signed in') : 'app closed (showing last sync)'}`}</div>
               )}
               {a.secrets && Object.keys(a.secrets).length > 0 && (
                 <div className="chips">{Object.entries(a.secrets).map(([k, v]) => <span key={k} className={`chip ${v ? 'green' : 'amber'}`}>{v ? <Check size={11} /> : <KeyRound size={11} />}{k === 'refresh' ? (v ? 'Signed in' : 'Not signed in') : k.replace('_', ' ')}</span>)}</div>
               )}
+              {(a.kind === 'cursor' || a.kind === 'anthropic-api' || a.kind === 'openai-compatible') && <ApiKeyTest a={a} />}
               {a.kind === 'gmail' && (
-                <div><button className="btn accent" disabled={gmailBusy === a.id} onClick={async () => { setGmailBusy(a.id); try { const email = await api.gmailConnect(a.id); notify(`Connected ${email}`); refresh(); } catch (e: any) { notify(e.message); } setGmailBusy(null); }}><LogIn size={13} />{gmailBusy === a.id ? 'Waiting for Google…' : a.secrets?.refresh ? 'Reconnect' : 'Sign in with Google'}</button></div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button className="btn accent" disabled={gmWaiting} onClick={async () => {
+                    setGmailBusy(a.id);
+                    try { const email = await api.gmailConnect(a.id); notify(`Connected ${email}`); refresh(); }
+                    catch (e: any) { notify(e.message); }
+                    setGmailBusy(null);
+                  }}><LogIn size={13} />{gmWaiting ? 'Waiting for Google…' : a.secrets?.refresh ? 'Reconnect' : 'Sign in with Google'}</button>
+                  {gmWaiting && gmLive?.url && (
+                    <button className="btn" onClick={() => api.openExternal(gmLive.url!)}><ExternalLink size={13} />Open sign-in page</button>
+                  )}
+                  {gmWaiting && (
+                    <button className="btn" data-testid={`gmail-cancel-${a.id}`} onClick={() => api.gmailConnectCancel(a.id)}>Cancel</button>
+                  )}
+                </div>
               )}
             </div>
           );
         })}
-        {!accounts.length && <div className="empty">No accounts yet.</div>}
+        {!accounts.length && <div className="empty">No accounts yet. Click <b>Add account</b> above to connect Claude, Gmail, Granola, or an agent.</div>}
       </div>
 
       <div className="panel">
@@ -325,7 +528,13 @@ export default function Accounts() {
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex' }}><h3>{edit.id ? edit.label : edit.kind ? (SOURCE[edit.kind]?.label || 'Add account') : bot ? `Add ${bot.label}` : 'Add account'}</h3><button className="icon-btn" style={{ marginLeft: 'auto' }} onClick={() => setEdit(null)}><X size={16} /></button></div>
             {bot ? (
-              <AddBot app={bot} hasAccount={accounts.some((a) => a.kind === bot.id)} onBack={() => setEdit({ ...edit, bot: '' })} onDone={() => { setEdit(null); refresh(); }} />
+              <AddBot
+                app={bot}
+                hasAccount={accounts.some((a) => a.kind === bot.id)}
+                onBack={() => setEdit({ ...edit, bot: '' })}
+                onDone={() => { setEdit(null); refresh(); }}
+                onSetupRelay={() => { setEdit(null); openRelaySetup(); }}
+              />
             ) : !edit.kind ? (
               <div className="kind-list">
                 {KINDS.map((k) => <KindButton key={k.kind} k={k} onPick={pick} />)}
@@ -338,15 +547,37 @@ export default function Accounts() {
               <div className="form">
                 <div className="field"><label>Name</label><input value={edit.label || ''} onChange={(e) => setEdit({ ...edit, label: e.target.value })} /></div>
                 {edit.kind === 'claude-code' && (<>
-                  <div className="field"><label>Folder</label><input className="mono" value={edit.config.configDir || ''} onChange={field('configDir')} />
-                    <span className="hint">One folder per Claude login, like ~/.claude-2. After saving, press Sign in and pick the organization.{detected.length ? ` Found: ${detected.join(', ')}` : ''}</span></div>
+                  <div className="field">
+                    <label>Folder</label>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input className="mono" style={{ flex: 1, minWidth: 0 }} value={edit.config.configDir || ''} onChange={field('configDir')} />
+                      <button className="btn" type="button" onClick={async () => { const f = await api.pickFolder().catch(() => null); if (f?.path) setEdit({ ...edit, config: { ...edit.config, configDir: f.path } }); }}><FolderOpen size={13} />Browse</button>
+                    </div>
+                    <span className="hint">One folder per Claude login, like ~/.claude-2. After saving, press Sign in and pick the organization.{detected.length ? ` Found: ${detected.join(', ')}` : ''}</span>
+                  </div>
                   <div className="field"><label>Permissions</label>
                     <select value={edit.config.permissionMode || 'default'} onChange={field('permissionMode')}>
                       {PERMISSIONS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                     </select></div>
                 </>)}
-                {edit.kind === 'codex' && <div className="field"><label>Codex folder</label><input className="mono" placeholder="~/.codex" value={edit.config.home || ''} onChange={field('home')} /></div>}
-                {edit.kind === 'granola' && <div className="field"><label>Cache file (optional)</label><input className="mono" value={edit.config.path || ''} onChange={field('path')} /></div>}
+                {edit.kind === 'codex' && (
+                  <div className="field">
+                    <label>Codex folder</label>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input className="mono" style={{ flex: 1, minWidth: 0 }} placeholder="~/.codex" value={edit.config.home || ''} onChange={field('home')} />
+                      <button className="btn" type="button" onClick={async () => { const f = await api.pickFolder().catch(() => null); if (f?.path) setEdit({ ...edit, config: { ...edit.config, home: f.path } }); }}><FolderOpen size={13} />Browse</button>
+                    </div>
+                  </div>
+                )}
+                {edit.kind === 'granola' && (
+                  <div className="field">
+                    <label>Cache file (optional)</label>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input className="mono" style={{ flex: 1, minWidth: 0 }} placeholder="Auto-detected from Granola folder" value={edit.config.path || ''} onChange={field('path')} />
+                      <button className="btn" type="button" onClick={async () => { const p = await api.granolaPickCache().catch(() => null); if (p) setEdit({ ...edit, config: { ...edit.config, path: p } }); }}><FolderOpen size={13} />Browse</button>
+                    </div>
+                  </div>
+                )}
                 {(edit.kind === 'anthropic-api' || edit.kind === 'openai-compatible') && (<>
                   {edit.kind === 'openai-compatible' && <div className="field"><label>API base URL</label><input className="mono" value={edit.config.baseUrl || ''} onChange={field('baseUrl')} /></div>}
                   <div className="field"><label>Model</label><input className="mono" placeholder={edit.kind === 'anthropic-api' ? 'claude-sonnet-5-5' : 'grok-4'} value={edit.config.model || ''} onChange={field('model')} /></div>
@@ -354,8 +585,28 @@ export default function Accounts() {
                 </>)}
                 {edit.kind === 'cursor' && <div className="field"><label>Cursor API key {edit.secrets?.key ? '(saved)' : ''}</label><input type="password" value={edit.secretsIn.key || ''} onChange={secret('key')} /><span className="hint">Cursor dashboard → API Keys.</span></div>}
                 {edit.kind === 'gmail' && (<>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <button className="btn" type="button" data-testid="gmail-import-json" onClick={async () => {
+                      try {
+                        const r = await api.gmailImportClientJson();
+                        if (!r) return;
+                        setEdit({ ...edit, secretsIn: { ...edit.secretsIn, client_id: r.client_id, client_secret: r.client_secret } });
+                        notify('Imported Google OAuth credentials');
+                      } catch (e: any) { notify(e.message); }
+                    }}><Upload size={13} />Import Google JSON…</button>
+                    <span className="hint">Downloaded from Google Cloud Console</span>
+                  </div>
                   <div className="field"><label>Google OAuth client ID {edit.secrets?.client_id ? '(saved)' : ''}</label><input value={edit.secretsIn.client_id || ''} onChange={secret('client_id')} /></div>
-                  <div className="field"><label>Client secret</label><input type="password" value={edit.secretsIn.client_secret || ''} onChange={secret('client_secret')} /><span className="hint">A Desktop-app client with the Gmail API on (steps in the README). Then Sign in with Google.</span></div>
+                  <div className="field"><label>Client secret</label><input type="password" value={edit.secretsIn.client_secret || ''} onChange={secret('client_secret')} /><span className="hint">A Desktop-app client with the Gmail API on. Then Sign in with Google.</span></div>
+                  <details className="more">
+                    <summary>How to get a Google OAuth client (2 min)</summary>
+                    <div className="well" style={{ display: 'grid', gap: 5, marginTop: 4 }}>
+                      <span>1. Open <button type="button" style={{ textDecoration: 'underline', color: 'var(--ink)' }} onClick={() => api.openExternal('https://console.cloud.google.com/apis/credentials')}>Google Cloud Console → Credentials</button>.</span>
+                      <span>2. Enable the <b>Gmail API</b> and add your Gmail address as a Test user on the OAuth consent screen.</span>
+                      <span>3. Click <b>Create Credentials → OAuth client ID → Desktop app</b>.</span>
+                      <span>4. Download the JSON file and click <b>Import Google JSON…</b> above, then Save and Sign in with Google.</span>
+                    </div>
+                  </details>
                 </>)}
                 {edit.kind === 'grok-bot' && <p className="hint">Reads your bots from the Grok Bot app on {HERE}. Messages go straight into the bot you send to.</p>}
                 <div style={{ display: 'flex', gap: 8 }}><button className="btn primary" onClick={save}>Save</button>{!edit.id && <button className="btn" onClick={() => setEdit({ ...edit, kind: '' })}>Back</button>}</div>

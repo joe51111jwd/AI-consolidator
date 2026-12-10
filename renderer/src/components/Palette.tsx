@@ -154,6 +154,20 @@ export default function Palette() {
     { id: 'brain', label: 'Shared brain', icon: BookOpen, run: () => set({ settingsTab: 'brain' }) },
     { id: 'tour', label: 'Take the tour', icon: Compass, run: () => useTour.getState().start() },
     { id: 'connect', label: 'Connect your agents', icon: Plug, run: () => useConnectAgents.getState().set(true) },
+    { id: 'check-connections', label: 'Check connections', icon: Plug, run: async () => {
+      notify('Checking connections…');
+      try {
+        const r = await api.connectionsCheck();
+        useStore.setState({ connections: r.summary });
+        const failed = r.items.filter((x) => !x.ok);
+        if (failed.length) {
+          set({ settingsTab: 'accounts' });
+          notify(`${failed.length} connection issue${failed.length === 1 ? '' : 's'} found`);
+        } else {
+          notify(`All ${r.items.length} connections healthy`);
+        }
+      } catch (err: any) { notify(err?.message || 'Connection check failed'); }
+    } },
     { id: 'recap', label: 'Daily recap', icon: Sun, run: async () => {
       notify('Writing your recap…');
       try {

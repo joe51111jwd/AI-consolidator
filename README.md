@@ -161,30 +161,34 @@ Set it up once per cloud environment. With the relay on, Settings → Accounts �
 
 ### Switchboard Relay (all your agents, from anywhere)
 
-Switchboard reads most agents from files on this Mac, so it can't see an agent running somewhere else, or a Grok bot while the Grok Bot app is closed. [Switchboard Relay](relay/README.md) is one small always-on MCP connector you deploy to your own Vercel account. Grok bots, Claude chats (the Claude app and claude.ai), Claude Code in the cloud or on other computers, Cursor, Codex and ChatGPT all connect to it as a custom MCP server and report what they do. Switchboard pulls from it every 20 seconds: what each agent is doing, its steps, the helper agents it started, its outputs. With the relay on, messages you send those agents wait on the relay until they collect them. Set it up under Settings → Accounts → **Switchboard Relay**, which shows each app's setup with copy buttons. Gmail and Granola stay on their own sign-ins and APIs.
+Switchboard reads most agents from files on this Mac, so it can't see an agent running somewhere else, or a Grok bot while the Grok Bot app is closed. [Switchboard Relay](relay/README.md) is one small always-on MCP connector you deploy to your own Vercel account. Grok bots, Claude chats (the Claude app and claude.ai), Claude Code in the cloud or on other computers, Cursor, Codex and ChatGPT all connect to it as a custom MCP server and report what they do. Switchboard pulls from it every 20 seconds: what each agent is doing, its steps, the helper agents it started, its outputs. With the relay on, messages you send those agents wait on the relay until they collect them. Set it up under Settings → Accounts → **Switchboard Relay** (paste your `relay-setup.json` or Vercel `.env` lines in one click via **Paste .env / JSON**; **Test** verifies both `APP_TOKEN` and `BOT_TOKEN`). Gmail and Granola stay on their own sign-ins and APIs.
 
 ### Granola
 
-Found automatically. The app reads the meeting notes the Granola app keeps on your Mac.
+Found automatically. The app reads the meeting notes the Granola app keeps on your Mac (and shows live cache status and meeting count on its card in Settings → Accounts).
 
 ### Gmail (read-only)
 
-Google requires your own small OAuth app for this. It takes about five minutes, once:
+Google requires your own small OAuth app for this. It takes about two minutes, once:
 
 1. Go to [Google Cloud Console](https://console.cloud.google.com), create a project, and turn on the **Gmail API**.
 2. Under **Google Auth Platform**, set up the consent screen (External, add yourself as a test user).
-3. Under **Clients**, create a client of type **Desktop app**. Copy the client ID and secret.
-4. In this app: **Accounts → Add account → Gmail**, paste both, save, then press **Sign in with Google**.
+3. Under **Clients**, create a client of type **Desktop app** and download its JSON file.
+4. In this app: **Accounts → Add account → Gmail → Import Google JSON…** (or paste client ID and secret), save, then press **Sign in with Google**.
 
 The app only asks for read-only access and never sends mail.
 
 ### Cursor cloud agents
 
-**Add account → Advanced → Cursor cloud agents** with an API key from the Cursor dashboard.
+**Add account → Advanced → Cursor cloud agents** with an API key from the Cursor dashboard (use **Test key** on the card to verify it).
 
 ## Let your agents use the board
 
-Under Settings → **Accounts**, press **Add Switchboard tools to my agents**. This adds a small MCP server to every Claude Code and Codex account, so any session can:
+- **Claude Code & Codex:** Under Settings → **Accounts**, **Let agents use Switchboard** automatically registers the local `sb` MCP server in every Claude Code and Codex account folder.
+- **Claude Desktop & Cursor (local, no Relay needed):** Click **Connect agents** (in Settings → Accounts or `+` in the dock) for 1-click local MCP setup in `claude_desktop_config.json` and `~/.cursor/mcp.json`.
+- **Connection diagnostics:** Click **Check** in Settings → Accounts (or run `Check connections` from ⌘K) to verify the local bus, Relay tokens, and every account at once.
+
+Any connected session can:
 
 - list your cards and read them,
 - send work to another agent (and wait for its reply),

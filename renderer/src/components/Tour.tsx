@@ -84,7 +84,9 @@ function cardPos(box: Box, cardH: number) {
 export default function Tour() {
   const tourOpen = useTour((s) => s.open);
   const connecting = useConnectAgents((s) => s.open);
-  const open = tourOpen && !connecting;
+  const settingsOpen = useStore((s) => !!s.settingsTab);
+  const paletteOpen = useStore((s) => s.paletteOpen);
+  const open = tourOpen && !connecting && !settingsOpen && !paletteOpen;
   const [i, setI] = useState(0);
   const [box, setBox] = useState<Box>(null);
   const [cardH, setCardH] = useState(150);

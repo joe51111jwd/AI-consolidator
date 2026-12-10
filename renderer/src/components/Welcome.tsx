@@ -5,6 +5,7 @@ import { Check, Loader2, Monitor, NotebookPen, Radio } from 'lucide-react';
 import { api, Account } from '../lib/api';
 import { useStore } from '../lib/store';
 import { AgentLogo } from './Logos';
+import { openRelaySetup } from './ConnectAgents';
 import './connect.css';
 
 export type FoundItem = { id: string; kind: string; label: string; detail: string; account?: { kind: string; label: string; config: any }; setting?: string };
@@ -32,7 +33,8 @@ const isConnected = (item: FoundItem, accounts: Account[], settings: Record<stri
 export default function Welcome({ onDone }: { onDone: () => void }) {
   const open = useWelcome((s) => s.open);
   const accounts = useStore((s) => s.accounts);
-  const { set, refresh, notify } = useStore.getState();
+  const connections = useStore((s) => s.connections);
+  const { refresh, notify } = useStore.getState();
   const [found, setFound] = useState<FoundItem[]>([]);
   const [settings, setSettings] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState<string | null>(null);
@@ -77,6 +79,7 @@ export default function Welcome({ onDone }: { onDone: () => void }) {
   };
 
   if (!open) return null;
+  const relayActive = !!connections?.relay?.active;
   return createPortal(
     <div className="ca-back">
       <div className="ca" role="dialog" aria-label="Welcome to Switchboard" data-testid="welcome">
@@ -101,12 +104,14 @@ export default function Welcome({ onDone }: { onDone: () => void }) {
               </div>
             );
           })}
-          <div className="ca-row" data-testid="welcome-relay">
+          <div className={`ca-row ${relayActive ? 'done' : ''}`} data-testid="welcome-relay">
             <div className="ca-row-head">
               <Radio size={16} />
               <b>Switchboard Relay</b>
               <span className="ca-count">Cloud sessions and other apps</span>
-              <button className="ca-btn" onClick={() => finish(() => set({ settingsTab: 'accounts' }))}>Set up</button>
+              {relayActive
+                ? <span className="ca-state on"><Check size={11} />Connected</span>
+                : <button className="ca-btn" onClick={() => finish(() => openRelaySetup())}>Set up</button>}
             </div>
           </div>
         </div>

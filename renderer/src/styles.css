@@ -240,13 +240,13 @@ table.t tr:hover td { background: #FAFAFA; cursor: pointer; }
 .due-item:hover { background: var(--well-2); }
 .due-item .t { font-weight: 500; line-height: 1.35; }
 .due-item .s { color: var(--ink-3); font-size: 12px; margin-top: 2px; }
-.form { display: grid; gap: 12px; }
-.field { display: grid; gap: 5px; }
+.form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
+.field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; min-width: 0; }
 .field label { font-size: 12px; color: var(--ink-3); font-weight: 500; }
-.field input, .field textarea, .field select { border: 1px solid var(--line-2); background: var(--card); border-radius: 9px; padding: 8px 10px; outline: 0; transition: border-color .15s, box-shadow .15s; }
+.field input, .field textarea, .field select { min-width: 0; width: 100%; border: 1px solid var(--line-2); background: var(--card); border-radius: 9px; padding: 8px 10px; outline: 0; transition: border-color .15s, box-shadow .15s; }
 .field input:focus, .field textarea:focus, .field select:focus { border-color: var(--ink); box-shadow: 0 0 0 3px rgba(24, 24, 27, .06); }
 .field textarea { min-height: 70px; resize: vertical; }
-.row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
 .accounts-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .brain-ed { width: 100%; min-height: 58vh; border: 0; outline: 0; resize: vertical; line-height: 1.6; font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; background: transparent; }
 .modal { width: 500px; max-width: calc(100vw - 40px); max-height: 80vh; overflow-y: auto; background: var(--card); border-radius: 20px; box-shadow: var(--shadow-lg); padding: 18px; animation: pop-in .2s var(--ease); }
@@ -268,3 +268,19 @@ table.t tr:hover td { background: #FAFAFA; cursor: pointer; }
 .dedicated input { height: 30px; border: 1px solid var(--line-2); background: var(--card); border-radius: 8px; padding: 0 10px; font-size: 12px; outline: 0; transition: border-color .15s, box-shadow .15s; }
 .dedicated input::placeholder { color: #A1A1AA; }
 .dedicated input:focus { border-color: var(--ink); box-shadow: 0 0 0 3px rgba(24, 24, 27, .06); }
+
+/* ---------- connection health banner ---------- */
+.conn-banner { display: grid; gap: 6px; margin-bottom: 12px; border: 1px solid var(--line-2); }
+.conn-banner.err { border-color: rgba(194, 59, 59, .22); }
+.conn-banner-head { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 12.5px; }
+.conn-banner-head b { font-weight: 600; }
+.conn-banner-row { display: flex; align-items: center; gap: 8px; font-size: 12px; flex-wrap: wrap; }
+.conn-banner-lbl { font-weight: 550; color: var(--ink); }
+.conn-banner-det { color: var(--ink-2); }
+.conn-report { display: grid; gap: 5px; padding-top: 6px; border-top: 1px solid var(--line); }
+
+/* ---------- empty board card ---------- */
+.board-empty { position: fixed; left: 50%; top: 46%; transform: translate(-50%, -50%); z-index: 3; width: min(400px, 90vw); padding: 20px 22px; border-radius: 18px; background: var(--card); box-shadow: var(--shadow-lg); display: grid; gap: 10px; text-align: center; }
+.board-empty b { font-size: 15px; font-weight: 650; letter-spacing: -0.015em; }
+.board-empty p { margin: 0; color: var(--ink-2); font-size: 12.5px; line-height: 1.5; }
+.board-empty .acts { display: flex; gap: 8px; justify-content: center; margin-top: 4px; flex-wrap: wrap; }

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api, Entity, BoardRow, EdgeRow, Run, Account, Attach, DueItem, Approval } from './api';
+import { api, Entity, BoardRow, EdgeRow, Run, Account, Attach, DueItem, Approval, ConnectionsSummary } from './api';
 
 export type View = 'board' | 'clients' | 'brain' | 'accounts';
 
@@ -19,6 +19,8 @@ interface State {
   activeEdges: Record<string, { until: number; preview: string }>;
   toast: string | null;
   auth: Record<string, { phase: string; url?: string; error?: string }>;
+  gmailAuth: Record<string, { phase: string; url?: string; email?: string; error?: string }>;
+  connections: ConnectionsSummary | null;
   paletteOpen: boolean;
   chiefOpen: boolean;
   settingsTab: 'accounts' | 'clients' | 'brain' | null; // slide-over settings panel
@@ -29,6 +31,7 @@ interface State {
   approvalRules: Record<string, string[]>; // chat id -> tools always allowed there
   set: (p: Partial<State>) => void;
   refresh: (force?: boolean) => Promise<void>;
+  refreshConnections: () => Promise<void>;
   boardLoaded: boolean;
   refreshBoard: () => Promise<void>;
   refreshDue: () => Promise<void>;
@@ -50,12 +53,17 @@ const index = (entities: Entity[]) => {
 
 export const useStore = create<State>((set, get) => ({
   view: 'board', entities: [], byId: {}, board: [], edges: [], runs: {}, liveByEntity: {}, accounts: [], due: [],
-  boardLoaded: false, inspector: null, selected: [], attach: {}, activeEdges: {}, toast: null, auth: {}, paletteOpen: false, chiefOpen: false, settingsTab: null, outputsOpen: false, chiefMin: false, pins: [],
+  boardLoaded: false, inspector: null, selected: [], attach: {}, activeEdges: {}, toast: null, auth: {}, gmailAuth: {}, connections: null,
+  paletteOpen: false, chiefOpen: false, settingsTab: null, outputsOpen: false, chiefMin: false, pins: [],
   approvals: [], approvalRules: {},
   set: (p) => set(p as any),
   refresh: async (force = false) => {
     const [entities, accounts] = await Promise.all([api.entities(force), api.accounts()]);
     set({ entities, byId: index(entities), accounts });
+    api.connectionsSummary().then((connections) => set({ connections })).catch(() => {});
+  },
+  refreshConnections: async () => {
+    try { set({ connections: await api.connectionsSummary() }); } catch {}
   },
   refreshBoard: async () => {
     const [board, edges] = await Promise.all([api.board(), api.edges()]);
@@ -85,9 +93,11 @@ export function wireEvents() {
   if (wired) return; wired = true;
   let t: any = null;
   api.approvals().then((r) => useStore.setState({ approvals: r.approvals, approvalRules: r.rules })).catch(() => {});
+  api.connectionsSummary().then((connections) => useStore.setState({ connections })).catch(() => {});
   api.onEvent((e) => {
     const s = useStore.getState();
     if (e.type === 'toast' && typeof e.text === 'string') s.notify(e.text);
+    if (e.type === 'connections-changed' && e.summary) useStore.setState({ connections: e.summary });
     if (e.type === 'entities-changed') { clearTimeout(t); t = setTimeout(() => { t = null; s.refresh(); }, 250); }
     if (e.type === 'approvals') {
       useStore.setState({ approvals: e.approvals || [], approvalRules: e.rules || {} });
@@ -108,6 +118,20 @@ export function wireEvents() {
     if (e.type === 'auth') {
       useStore.setState((st) => ({ auth: { ...st.auth, [e.accountId]: { phase: e.phase, url: e.url ?? (e.phase === 'waiting' && st.auth[e.accountId]?.phase === 'waiting' ? st.auth[e.accountId]?.url : undefined), error: e.error } } }));
       if (e.phase === 'done' || e.phase === 'status') s.refresh();
+    }
+    if (e.type === 'gmail-auth') {
+      useStore.setState((st) => ({
+        gmailAuth: {
+          ...st.gmailAuth,
+          [e.accountId]: {
+            phase: e.phase,
+            url: e.url ?? (e.phase === 'waiting' && st.gmailAuth[e.accountId]?.phase === 'waiting' ? st.gmailAuth[e.accountId]?.url : undefined),
+            email: e.email,
+            error: e.error,
+          },
+        },
+      }));
+      if (e.phase === 'done') s.refresh();
     }
     if (e.type === 'run') {
       const r: Run = e.run;

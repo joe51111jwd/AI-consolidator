@@ -29,7 +29,7 @@ const MODE_KEY = 'sb.mode';
 const savedMode = (): Mode => (localStorage.getItem(MODE_KEY) === 'live' ? 'live' : 'board');
 
 export default function App() {
-  const { view, toast, set, refresh, refreshBoard, refreshDue, inspector, settingsTab } = useStore();
+  const { view, toast, set, refresh, refreshBoard, refreshDue, inspector, settingsTab, connections } = useStore();
   const [mode, setModeState] = useState<Mode>(savedMode);
   const setMode = (m: Mode) => { localStorage.setItem(MODE_KEY, m); setModeState(m); };
 
@@ -74,6 +74,12 @@ export default function App() {
     return () => { clearInterval(t); window.removeEventListener('keydown', key); };
   }, []);
 
+  const issues = connections?.issues || [];
+  const hasError = issues.some((x) => x.severity === 'error');
+  const settingsTitle = issues.length
+    ? `Settings (${key(',')}) · ${issues.length} connection ${issues.length === 1 ? 'issue' : 'issues'}: ${issues[0].label}`
+    : `Settings (${key(',')})`;
+
   return (
     <div className={`shell ${window.sbBridge?.platform === 'darwin' ? 'mac' : ''}`}>
       <ReactFlowProvider>
@@ -94,7 +100,10 @@ export default function App() {
         </div>
         <div className="float tr">
           <UsagePill />
-          <button className={`round-btn ${settingsTab ? 'on' : ''}`} title={`Settings (${key(',')})`} data-testid="settings-btn" data-tour="settings" onClick={() => set({ settingsTab: settingsTab ? null : 'accounts' })}><Settings2 size={16} /></button>
+          <button className={`round-btn ${settingsTab ? 'on' : ''}`} title={settingsTitle} data-testid="settings-btn" data-tour="settings" onClick={() => set({ settingsTab: settingsTab ? null : 'accounts' })}>
+            <Settings2 size={16} />
+            {issues.length > 0 && <span className={`conn-dot ${hasError ? 'err' : ''}`} data-testid="settings-issue-dot" />}
+          </button>
         </div>
         <Dock />
         <Outputs />

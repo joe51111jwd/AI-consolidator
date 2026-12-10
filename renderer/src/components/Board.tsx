@@ -18,7 +18,9 @@ import {
 } from '../lib/layout';
 import { PROMPTABLE, colorOf } from '../lib/format';
 import { key } from '../lib/platform';
-import { CalendarDays, EyeOff, Maximize2, Sparkles, Trash2, Unlink, Group, Ungroup, StickyNote, Zap } from 'lucide-react';
+import { useConnectAgents } from './ConnectAgents';
+import { useWelcome } from './Welcome';
+import { CalendarDays, EyeOff, Maximize2, Plug, Plus, Sparkles, Trash2, Unlink, Group, Ungroup, StickyNote, Zap } from 'lucide-react';
 import './board.css';
 
 // A board for seeing what's going on, not building workflows: no lines on it at all.
@@ -124,7 +126,8 @@ const same = (a: Node, b: Node) => a.type === b.type && a.parentId === b.parentI
   && (a.width == null || a.width === b.style?.width) && JSON.stringify(a.data) === JSON.stringify(b.data);
 
 export default function Board() {
-  const { entities, byId, board, boardLoaded, edges: edgeRows, refreshBoard, open, set, addAttach, notify } = useStore();
+  const { entities, byId, accounts, settingsTab, board, boardLoaded, edges: edgeRows, refreshBoard, open, set, addAttach, notify } = useStore();
+  const welcomeOpen = useWelcome((s) => s.open);
   const [nodes, setNodes, onNodesChangeRaw] = useNodesState<Node>([]);
   const demoNodes = useDemo((d) => d.nodes);
   const allNodes = useMemo(() => (demoNodes.length ? [...nodes, ...demoNodes] : nodes), [nodes, demoNodes]);
@@ -638,6 +641,17 @@ export default function Board() {
 
       <BoardTools busy={busy} onSmart={(rule) => smartGroup(rule)} onWeek={() => weekBoard(false)} onArranged={() => setArranged(true)}
         off={off} setOff={setOff} overview={overview} onOverview={toggleOverview} />
+
+      {boardLoaded && accounts.length === 0 && allNodes.length === 0 && !settingsTab && !welcomeOpen && (
+        <div className="board-empty" data-testid="board-empty">
+          <b>Your Switchboard is ready</b>
+          <p>Connect Claude, Gmail, Granola, or your local and cloud agents so their work appears here automatically.</p>
+          <div className="acts">
+            <button className="btn primary" onClick={() => set({ settingsTab: 'accounts' })}><Plus size={14} />Connect accounts</button>
+            <button className="btn" onClick={() => useConnectAgents.getState().set(true)}><Plug size={14} />Connect agents</button>
+          </div>
+        </div>
+      )}
 
       {menu && (
         <div className="menu board-menu" style={{ left: menu.x, top: menu.y, position: 'fixed' }} onClick={(e) => e.stopPropagation()}>

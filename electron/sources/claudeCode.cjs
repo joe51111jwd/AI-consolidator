@@ -97,23 +97,29 @@ function toolLabel(b) {
   }
 }
 
-function parseSession(file) {
+// `side` also reads sidechain lines: a sub-agent's own file is all sidechain.
+function parseSession(file, { side = false } = {}) {
   const st = fs.statSync(file);
-  const hit = cache.get(file);
+  const key = side ? `${file}\0side` : file;
+  const hit = cache.get(key);
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.parsed;
   const lines = readJsonl(file);
   const messages = [];
   const usage = []; // {ts, model, input, output}
   const seenUsage = new Set();
   let cwd = null, summary = null, gitBranch = null, sessionId = path.basename(file, '.jsonl');
+  // The title claude.ai and the Claude app show: one the user gave it, else the one Claude wrote.
+  let customTitle = null, aiTitle = null;
   const act = { prompt: '', tool: '', text: '', last: null, textAt: 0 };
   let plan = null; // [{ content, status }] — the latest plan, as the Claude app shows it
   for (const l of lines) {
     if (l.type === 'summary' && l.summary) summary = l.summary;
+    if (l.type === 'custom-title' && l.customTitle) customTitle = String(l.customTitle);
+    if (l.type === 'ai-title' && l.aiTitle) aiTitle = String(l.aiTitle);
     if (l.cwd) cwd = l.cwd;
     if (l.gitBranch) gitBranch = l.gitBranch;
     if (l.sessionId) sessionId = l.sessionId;
-    if ((l.type === 'user' || l.type === 'assistant') && l.message && !l.isSidechain) {
+    if ((l.type === 'user' || l.type === 'assistant') && l.message && (side || !l.isSidechain)) {
       const ts = l.timestamp ? Date.parse(l.timestamp) : st.mtimeMs;
       const m = l.message;
       if (l.type === 'assistant' && m.usage && m.id && !seenUsage.has(m.id)) {
@@ -155,7 +161,7 @@ function parseSession(file) {
   const shown = lastReply || lastText;
   const parsed = {
     sessionId, cwd, gitBranch, messages, usage,
-    title: truncate((firstUser && askOf(firstUser.text)) || summary || 'Untitled session', 80),
+    title: truncate(customTitle || aiTitle || (firstUser && askOf(firstUser.text)) || summary || 'Untitled session', 80),
     preview: shown ? truncate(plain(shown.text), 220) : '',
     previewAt: shown ? shown.ts : null,
     lastRole: lastText ? lastText.role : null,
@@ -163,7 +169,7 @@ function parseSession(file) {
     act,
     plan,
   };
-  cache.set(file, { mtimeMs: st.mtimeMs, size: st.size, parsed });
+  cache.set(key, { mtimeMs: st.mtimeMs, size: st.size, parsed });
   return parsed;
 }
 
@@ -242,6 +248,20 @@ function subagentsFor(file, sessionId) {
     out.push(s);
   }
   return out;
+}
+
+// The file of one sub-agent of a session (by the id subagentsFor gives it), or null.
+function subagentFile(file, sessionId, agentId) {
+  if (!/^[\w.-]+$/.test(String(agentId || ''))) return null;
+  const subDir = path.join(path.dirname(file), sessionId, 'subagents');
+  const cands = [path.join(subDir, `${agentId}.jsonl`), path.join(path.dirname(file), `${agentId}.jsonl`)];
+  let runs = []; try { runs = fs.readdirSync(path.join(subDir, 'workflows')); } catch {}
+  for (const r of runs) cands.push(path.join(subDir, 'workflows', r, `${agentId}.jsonl`));
+  return cands.find((f) => exists(f)) || null;
+}
+// A sub-agent's conversation: what it was asked, its steps and what it answered.
+function subagentTranscript(subFile) {
+  return parseSession(subFile, { side: true }).messages;
 }
 
 // Subagent and workflow side-threads are never cards, so skip them before parsing.
@@ -363,15 +383,20 @@ function planFor(account) {
 
 function detect() {
   // Suggest config dirs that look like Claude Code homes (~/.claude, ~/.claude-*).
+  // Include folders that are signed in (.claude.json / .credentials.json) even before a first chat creates projects/.
   const found = [];
   let entries = [];
   try { entries = fs.readdirSync(HOME); } catch {}
   for (const name of entries) {
     if (!/^\.claude([-_.].+)?$/.test(name)) continue;
     const p = path.join(HOME, name);
-    if (exists(path.join(p, 'projects'))) found.push('~/' + name);
+    try { if (!fs.statSync(p).isDirectory()) continue; } catch { continue; }
+    if (exists(path.join(p, 'projects')) || exists(path.join(p, '.claude.json')) || exists(path.join(p, '.credentials.json'))
+      || (name === '.claude' && exists(path.join(HOME, '.claude.json')))) {
+      found.push('~/' + name);
+    }
   }
-  return found;
+  return found.sort((a, b) => (a === '~/.claude' ? -1 : b === '~/.claude' ? 1 : a.localeCompare(b)));
 }
 
 // Environment for a `claude` process that runs as this account and nothing else.
@@ -398,6 +423,32 @@ function pick(obj, re) {
   for (const v of Object.values(obj)) { if (v && typeof v === 'object') { const r = pick(v, re); if (r) return r; } }
   return null;
 }
+
+// Parse JSON from `claude auth status`: handles single-line JSON, pretty-printed multi-line JSON,
+// and warning lines printed before/after the JSON object.
+function parseAuthJson(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  try { const o = JSON.parse(s); if (o && typeof o === 'object') return o; } catch {}
+  const first = s.indexOf('{'), last = s.lastIndexOf('}');
+  if (first >= 0 && last > first) {
+    try { const o = JSON.parse(s.slice(first, last + 1)); if (o && typeof o === 'object') return o; } catch {}
+  }
+  for (const line of s.split('\n').reverse()) {
+    const t = line.trim();
+    if (!t.startsWith('{')) continue;
+    try { const o = JSON.parse(t); if (o && typeof o === 'object') return o; } catch {}
+  }
+  return null;
+}
+
+const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+function extractAuthUrl(text) {
+  const clean = String(text || '').replace(ANSI_RE, '');
+  const m = clean.match(/https:\/\/(?:claude\.ai|console\.anthropic\.com|platform\.claude\.com)\/[^\s"'<>]+/);
+  return m ? m[0].replace(/[),.;'"]+$/, '') : null;
+}
+
 function readAccountFile(account) {
   const dir = configDir(account);
   const f = isDefaultDir(dir) ? path.join(HOME, '.claude.json') : path.join(dir, '.claude.json');
@@ -409,7 +460,7 @@ async function authStatus(account) {
   if (bin) {
     const r = await run(bin, ['auth', 'status'], { env: childEnv(account), cwd: HOME, signal: AbortSignal.timeout(20000) }).catch(() => null);
     if (r) {
-      try { j = JSON.parse(r.stdout.trim().split('\n').filter(Boolean).pop()); } catch {}
+      j = parseAuthJson(r.stdout) || parseAuthJson(r.stderr);
       loggedIn = j && typeof j.loggedIn === 'boolean' ? j.loggedIn : (j && j.authMethod ? j.authMethod !== 'none' : r.code === 0);
     }
   }
@@ -437,7 +488,8 @@ function login(account, { email, onOutput, signal } = {}) {
   fs.mkdirSync(configDir(account), { recursive: true });
   const args = ['auth', 'login'];
   if (email) args.push('--email', email);
-  return run(bin, args, { env: childEnv(account), cwd: HOME, onLine: onOutput, signal }).then((r) => {
+  const feed = onOutput ? (s) => onOutput(String(s || '').replace(ANSI_RE, '')) : undefined;
+  return run(bin, args, { env: childEnv(account), cwd: HOME, onLine: feed, onStderr: feed, onChunk: feed, signal }).then((r) => {
     if (signal && signal.aborted) throw new Error('Sign-in cancelled');
     if (r.code !== 0) throw new Error(truncate(r.stderr || r.stdout || 'Sign-in did not finish', 300));
     return authStatus(account);
@@ -499,4 +551,4 @@ async function prompt(account, { sessionId, cwd, text, onText, signal, model, ex
   return { text: final || acc, sessionId: newSession, usage: usageOut };
 }
 
-module.exports = { orgOf, internalSessions, list, entityFor, sessionFiles, desktopList, desktopEntity, parseSession, transcript, usage, detect, prompt, MODELS, modelName, configDir, childEnv, authStatus, login, logout };
+module.exports = { orgOf, internalSessions, list, entityFor, sessionFiles, desktopList, desktopEntity, parseSession, transcript, subagentFile, subagentTranscript, subagentInfo, usage, detect, prompt, MODELS, modelName, configDir, childEnv, authStatus, login, logout, parseAuthJson, extractAuthUrl };

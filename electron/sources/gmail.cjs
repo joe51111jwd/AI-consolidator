@@ -28,19 +28,51 @@ function openBrowser(url) {
 }
 const tokenCache = new Map(); // accountId -> { access, exp }
 const threadCache = new Map(); // accountId -> { at, threads }
+const activeConnects = new Map(); // accountId -> { cancel: () => void, url: string | null }
 
 function b64url(buf) { return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
 
-async function connect(account) {
+// Parse Google Cloud Console's downloaded OAuth client JSON (Desktop app -> "installed", or "web").
+function parseClientJson(raw) {
+  const j = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  const src = (j && (j.installed || j.web)) || j;
+  const client_id = src && typeof src.client_id === 'string' ? src.client_id.trim() : '';
+  const client_secret = src && typeof src.client_secret === 'string' ? src.client_secret.trim() : '';
+  if (!client_id) throw new Error('That JSON file does not contain a Google OAuth client_id.');
+  return { client_id, client_secret };
+}
+
+function connectCancel(accountId) {
+  const active = activeConnects.get(accountId);
+  if (active) { active.cancel(); return true; }
+  return false;
+}
+
+async function connect(account, { onUrl } = {}) {
+  await secrets.ready(4000);
   const clientId = client(account, 'client_id');
   const clientSecret = client(account, 'client_secret');
-  if (!clientId) throw new Error('Add your Google OAuth client ID first (see README, "Gmail").');
+  if (!clientId) {
+    if (secrets.isLocked(`gmail:${account.id}:client_id`)) throw new Error('Saved Google client credentials are locked in your Keychain/keyring. Allow access and try again.');
+    throw new Error('Add your Google OAuth client ID first (or import the downloaded Google JSON).');
+  }
+  if (activeConnects.has(account.id)) activeConnects.get(account.id).cancel();
   const verifier = b64url(crypto.randomBytes(32));
   const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
   const state = b64url(crypto.randomBytes(16));
   const { code, redirect } = await new Promise((resolve, reject) => {
     let port = 0, done = false;
-    const finish = (err, val) => { if (done) return; done = true; clearTimeout(timer); srv.close(); err ? reject(err) : resolve(val); };
+    const finish = (err, val) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (activeConnects.get(account.id)?.cancel === cancel) activeConnects.delete(account.id);
+      srv.close();
+      err ? reject(err) : resolve(val);
+    };
+    const cancel = () => finish(new Error('Google sign-in was cancelled'));
+    const entry = { cancel, url: null };
+    activeConnects.set(account.id, entry);
     const srv = http.createServer((req, res) => {
       const u = new URL(req.url, 'http://127.0.0.1');
       if (u.pathname !== '/oauth') { res.statusCode = 404; res.end(); return; }
@@ -62,7 +94,10 @@ async function connect(account) {
         access_type: 'offline', prompt: 'consent select_account', code_challenge: challenge, code_challenge_method: 'S256', state,
       });
       if (account.config.email) p.set('login_hint', account.config.email);
-      openBrowser(`${AUTH_URL}?${p}`);
+      const consentUrl = `${AUTH_URL}?${p}`;
+      entry.url = consentUrl;
+      if (onUrl) onUrl(consentUrl);
+      openBrowser(consentUrl);
     });
   });
   const body = new URLSearchParams({ code, client_id: clientId, code_verifier: verifier, grant_type: 'authorization_code', redirect_uri: redirect });
@@ -79,9 +114,15 @@ async function connect(account) {
 async function accessToken(account) {
   const c = tokenCache.get(account.id);
   if (c && c.exp > Date.now()) return c.access;
+  await secrets.ready(4000);
   const refresh = secrets.get(`gmail:${account.id}:refresh`);
-  if (!refresh) throw new Error('Gmail is not connected');
-  const body = new URLSearchParams({ client_id: client(account, 'client_id'), refresh_token: refresh, grant_type: 'refresh_token' });
+  if (!refresh) {
+    if (secrets.isLocked(`gmail:${account.id}:refresh`)) throw new Error('Gmail sign-in is locked in your Keychain/keyring. Allow Switchboard access to unlock it.');
+    throw new Error('Gmail is not connected');
+  }
+  const clientId = client(account, 'client_id');
+  if (!clientId) throw new Error('Google OAuth client ID is missing or locked in your Keychain/keyring.');
+  const body = new URLSearchParams({ client_id: clientId, refresh_token: refresh, grant_type: 'refresh_token' });
   const cs = client(account, 'client_secret'); if (cs) body.set('client_secret', cs);
   const j = await (await fetch(TOKEN_URL, { method: 'POST', body })).json().catch(() => ({}));
   if (!j.access_token) {
@@ -108,6 +149,8 @@ async function threads(account, { force = false } = {}) {
   const c = threadCache.get(account.id);
   if (!force && c && Date.now() - c.at < 5 * 60000) return c.threads;
   if (!secrets.has(`gmail:${account.id}:refresh`)) return [];
+  await secrets.ready(4000);
+  if (!secrets.get(`gmail:${account.id}:refresh`)) return [];
   const me = (account.config.email || '').toLowerCase();
   const q = encodeURIComponent(account.config.query || 'newer_than:30d -category:promotions -category:social -category:updates -category:forums');
   const list = await api(account, `threads?maxResults=80&q=${q}`);
@@ -156,11 +199,30 @@ async function transcript(account, threadId) {
   });
 }
 
-function extractBody(p) {
+function decodeGmailData(data) {
+  return Buffer.from(String(data || ''), 'base64url').toString('utf8');
+}
+function stripHtml(html) {
+  return String(html || '')
+    .replace(/<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+function findPart(p, mime) {
   if (!p) return '';
-  if (p.mimeType === 'text/plain' && p.body && p.body.data) return Buffer.from(p.body.data, 'base64').toString('utf8').replace(/\n>.*$/gs, '');
-  for (const part of p.parts || []) { const t = extractBody(part); if (t) return t; }
+  if (p.mimeType === mime && p.body && p.body.data) return decodeGmailData(p.body.data);
+  for (const part of p.parts || []) { const t = findPart(part, mime); if (t) return t; }
   return '';
 }
+function extractBody(p) {
+  const plain = findPart(p, 'text/plain');
+  if (plain) return plain.replace(/\n>.*$/gs, '');
+  const html = findPart(p, 'text/html');
+  return html ? stripHtml(html) : '';
+}
 
-module.exports = { connect, threads, list, transcript };
+module.exports = { connect, connectCancel, parseClientJson, extractBody, threads, list, transcript };

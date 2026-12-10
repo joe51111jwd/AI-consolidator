@@ -26,6 +26,7 @@
 .board .kind-chip { flex: none; height: 18px; padding: 0 7px; border-radius: 6px; display: inline-flex; align-items: center; font-size: 10.5px; font-weight: 600; letter-spacing: .01em; }
 .board .kind-chip.coding { background: #18181B; color: #FFFFFF; }
 .board .kind-chip.chat { background: #F1F1F3; color: #52525B; box-shadow: inset 0 0 0 1px rgba(24, 24, 27, .06); }
+.board .kind-chip.cloud { background: #EEF2FF; color: #3E63DD; box-shadow: inset 0 0 0 1px rgba(62, 99, 221, .12); }
 .board .card .well { font-size: 12px; line-height: 1.45; padding: 8px 10px; border-radius: 10px; overflow-wrap: anywhere; }
 .board .card .well.clamp { -webkit-line-clamp: 3; }
 .board .card .well.live { background: #F4F4F5; color: var(--ink, #18181B); }
@@ -132,11 +133,17 @@
 /* ---------- board tools: in the top bar, centred, never over the canvas ---------- */
 .board-tools { position: fixed; z-index: 6; top: 10px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; -webkit-app-region: no-drag; }
 .board-tools .bt-panel { right: auto; left: 0; transform-origin: top left; }
-@media (max-width: 1180px) { .board-tools { left: auto; right: 16px; top: 52px; transform: none; } .board-tools .bt-panel { left: auto; right: 0; transform-origin: top right; } }
+/* Under the top bar the tools share the right side with an open card, which goes over them (z 5). */
+@media (max-width: 1180px) { .board-tools { left: auto; right: 16px; top: 52px; transform: none; z-index: 4; } .board-tools .bt-panel { left: auto; right: 0; transform-origin: top right; } }
 /* Linux and Windows: "Ctrl+K" makes the search pill wider, and on windows up to 1470 px wide (1280 and
    1366 px screens) the centred tools would slide under Board | List, so there they keep only their
    icons (the names are in the tooltips). */
 @media (min-width: 1181px) and (max-width: 1470px) { .shell:not(.mac) .board-tools .bt-btn > span:not(.bt-board-name) { display: none; } }
+/* And wherever they still run into a corner (a Mac's window buttons make the left one wider), BoardTools
+   measures it: names off first, then under the top bar. */
+.board-tools.fit-icons .bt-btn > span:not(.bt-board-name) { display: none; }
+.board-tools.fit-below { left: auto; right: 16px; top: 52px; transform: none; z-index: 4; }
+.board-tools.fit-below .bt-panel { left: auto; right: 0; transform-origin: top right; }
 .bt-wrap { position: relative; }
 .bt-btn {
   height: 32px; min-width: 32px; padding: 0 9px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; gap: 7px;
@@ -355,6 +362,7 @@
 .board .card.v2 .card-steps .step { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .board .card.v2 .card-steps .step b { font-weight: 550; color: #8A8A93; margin-right: 5px; }
 .board .react-flow__node:hover > .card.v2 .card-more { grid-template-rows: 1fr; opacity: 1; margin-top: 0; transition-delay: .12s; }
+.board .react-flow__node:hover > .card.v2.needs-you .card-more { grid-template-rows: 1fr; opacity: 1; margin-top: 0; transition: opacity .1s ease; transition-delay: 0s; }
 .board .react-flow__node.selected > .card.v2 .card-more,
 .board .react-flow__node > .card.v2:focus-within .card-more,
 .board .card.v2.sized .card-more { grid-template-rows: 1fr; opacity: 1; margin-top: 0; transition-delay: 0s; }

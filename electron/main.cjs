@@ -122,8 +122,9 @@ async function addMcpToAgents() {
       results.push(`${a.label}: ${r.code === 0 ? 'added' : util.truncate(r.stderr || r.stdout, 120)}`);
     }
     if (a.kind === 'codex') {
-      const bin = util.which('codex'); if (!bin) { results.push(`${a.label}: codex command not found`); continue; }
-      const r = await util.run(bin, ['mcp', 'add', 'switchboard', ...env('--env', a), '--', sb.command, ...sb.args]);
+      const bin = (a.config && a.config.bin) || util.which('codex'); if (!bin) { results.push(`${a.label}: codex command not found`); continue; }
+      const codexEnv = a.config && a.config.home ? { CODEX_HOME: util.expand(a.config.home) } : {};
+      const r = await util.run(bin, ['mcp', 'add', 'switchboard', ...env('--env', a), '--', sb.command, ...sb.args], { env: codexEnv });
       results.push(`${a.label}: ${r.code === 0 ? 'added' : util.truncate(r.stderr || r.stdout, 120)}`);
     }
   }
@@ -143,6 +144,13 @@ function openLoginTerminal(accountId) {
   return cmd;
 }
 
+async function pickFile(filters) {
+  const { dialog } = require('electron');
+  const w = BrowserWindow.getFocusedWindow() || win || BrowserWindow.getAllWindows()[0];
+  const r = await dialog.showOpenDialog(w, { properties: ['openFile'], filters });
+  return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+}
+
 const handlers = {
   'entities': (opts) => hub.entities(opts),
   'transcript': (id) => hub.transcriptFor(id),
@@ -152,12 +160,24 @@ const handlers = {
   'account:save': (a) => { const id = hub.saveAccount(a); watchSources(); return id; },
   'account:delete': (id) => { hub.deleteAccount(id); watchSources(); },
   'account:login': (id) => openLoginTerminal(id),
+  'account:test': (id) => hub.testAccount(id),
   'claude:status': (id) => hub.claudeStatus(id),
   'claude:login': (id, opts) => hub.claudeLogin(id, opts),
   'claude:loginCancel': (id) => hub.claudeLoginCancel(id),
   'claude:logout': (id) => hub.claudeLogout(id),
   'account:detect': () => ({ claude: claudeCode.detect() }),
+  // Only looks around the computer while onboarding is open; every later launch skips the scan.
+  'onboard:status': () => { const pending = require('./onboarding.cjs').pending(); return { pending, found: pending ? hub.onboardingFound() : [] }; },
+  'onboard:finish': () => require('./onboarding.cjs').finish(),
   'gmail:connect': (id) => hub.gmailConnect(id),
+  'gmail:connectCancel': (id) => hub.gmailConnectCancel(id),
+  'gmail:importClientJson': async () => {
+    const f = await pickFile([{ name: 'Google OAuth JSON', extensions: ['json'] }]);
+    if (!f) return null;
+    return require('./sources/gmail.cjs').parseClientJson(fs.readFileSync(f, 'utf8'));
+  },
+  'granola:status': (id) => require('./sources/granola.cjs').status(id ? hub.account(id) : { config: {} }),
+  'granola:pickCache': () => pickFile([{ name: 'Granola Cache JSON', extensions: ['json'] }]),
   'board': () => hub.board(),
   'board:save': (nodes) => hub.saveBoard(nodes),
   'board:delete': (ids) => hub.deleteBoardNodes(ids),
@@ -189,6 +209,13 @@ const handlers = {
   'open:path': (p) => shell.openPath(p),
   'clipboard': (t) => require('electron').clipboard.writeText(t),
   'secrets:where': () => require('./secrets.cjs').where(),
+  'secrets:retry': async () => {
+    const s = require('./secrets.cjs');
+    await s.warm();
+    hub.invalidate();
+    send({ type: 'entities-changed' });
+    return { locked: s.lockedKeys() };
+  },
 };
 // Feature modules in electron/ext/*.cjs each export { handlers, start? } and plug in here.
 const extDir = path.join(__dirname, 'ext');

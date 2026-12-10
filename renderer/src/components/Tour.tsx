@@ -6,6 +6,7 @@ import { useStore } from '../lib/store';
 import { api } from '../lib/api';
 import { key } from '../lib/platform';
 import { useConnectAgents } from './ConnectAgents';
+import { useWelcome } from './Welcome';
 import './tour.css';
 
 const DONE_KEY = 'sb.tourDone';
@@ -83,7 +84,9 @@ function cardPos(box: Box, cardH: number) {
 export default function Tour() {
   const tourOpen = useTour((s) => s.open);
   const connecting = useConnectAgents((s) => s.open);
-  const open = tourOpen && !connecting;
+  const settingsOpen = useStore((s) => !!s.settingsTab);
+  const paletteOpen = useStore((s) => s.paletteOpen);
+  const open = tourOpen && !connecting && !settingsOpen && !paletteOpen;
   const [i, setI] = useState(0);
   const [box, setBox] = useState<Box>(null);
   const [cardH, setCardH] = useState(150);
@@ -106,10 +109,15 @@ export default function Tour() {
     (window as any).__sbTour = (on: boolean = true) => { if (on) useTour.getState().start(); else useTour.getState().stop(); };
     const auto = !localStorage.getItem(DONE_KEY) && !(window as any).__sbNoTour && !navigator.webdriver;
     if (!auto) return;
+    // First launch shows Welcome first and starts the tour when it closes. Wait for Welcome's check to
+    // answer, so a slow one can't let the tour open underneath it.
+    let unsub = () => {};
+    const go = () => { if (!localStorage.getItem(DONE_KEY) && !(window as any).__sbNoTour && !useWelcome.getState().open) useTour.getState().start(); };
     const t = setTimeout(() => {
-      if (!localStorage.getItem(DONE_KEY) && !(window as any).__sbNoTour) useTour.getState().start();
+      if (useWelcome.getState().checked) go();
+      else unsub = useWelcome.subscribe((s) => { if (s.checked) { unsub(); go(); } });
     }, 1400);
-    return () => clearTimeout(t);
+    return () => { clearTimeout(t); unsub(); };
   }, []);
 
   useEffect(() => {

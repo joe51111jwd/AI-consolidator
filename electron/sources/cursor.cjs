@@ -7,10 +7,15 @@ const { truncate } = require('../util.cjs');
 const BASE = 'https://api.cursor.com';
 
 async function call(account, path, init = {}) {
+  await secrets.ready(4000);
   const key = secrets.get(`cursor:${account.id}:key`);
-  if (!key) throw new Error('Add a Cursor API key in Accounts');
+  if (!key) {
+    if (secrets.isLocked(`cursor:${account.id}:key`)) throw new Error('Cursor API key is locked in your Keychain/keyring.');
+    throw new Error('Add a Cursor API key in Accounts');
+  }
   const r = await fetch(BASE + path, {
     ...init,
+    signal: init.signal || AbortSignal.timeout(15000),
     headers: { authorization: 'Basic ' + Buffer.from(key + ':').toString('base64'), 'content-type': 'application/json', ...(init.headers || {}) },
   });
   const text = await r.text();
@@ -19,8 +24,16 @@ async function call(account, path, init = {}) {
   return j;
 }
 
+async function test(account) {
+  const j = await call(account, '/v1/agents?limit=1');
+  const n = (j.items || j.agents || []).length;
+  return { ok: true, detail: n ? 'Connected to Cursor Cloud Agents' : 'Connected (no cloud agents yet)' };
+}
+
 async function list(account) {
   if (!secrets.has(`cursor:${account.id}:key`)) return [];
+  await secrets.ready(4000);
+  if (!secrets.get(`cursor:${account.id}:key`)) return [];
   const j = await call(account, '/v1/agents?limit=40');
   return (j.items || j.agents || []).map((a) => ({
     id: `cu:${account.id}:${a.id}`, kind: 'session', source: 'cursor', accountId: account.id,
@@ -48,4 +61,4 @@ async function prompt(account, { agentId, text }) {
   return { text: `Sent to Cursor. Run ${r.id || ''} started; the reply appears here when it finishes.`, runId: r.id };
 }
 
-module.exports = { list, transcript, prompt };
+module.exports = { list, transcript, prompt, test };

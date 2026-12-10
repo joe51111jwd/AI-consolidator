@@ -1,6 +1,6 @@
 # AI Consolidator (Switchboard)
 
-One place on your Mac to manage the AI chats you already have: every Claude Code session (across all your Claude accounts), your claude.ai and Claude app chats and Projects, Codex session, Grok Bot, Granola meeting, Gmail thread and Cursor cloud agent. See what each one is doing, answer the ones that need you, and then automate them.
+One place on your Mac to manage the AI chats you already have: every Claude Code session (across all your Claude accounts, on your Mac and in the cloud on claude.ai/code), your claude.ai and Claude app chats and Projects, Codex session, Grok Bot, Granola meeting, Gmail thread and Cursor cloud agent. See what each one is doing, answer the ones that need you, and then automate them.
 
 - **Chats home (⌘2).** All your chats in one list, grouped into topics by what they're doing. Each topic shows how many are working and how many need you; a blue dot marks a chat waiting on you. Filter and search the list at the top.
 - **Open and reply.** Click a chat to open it and talk. Hover a row to send a quick reply without opening it. Pick the model (Opus, Sonnet or Haiku) for a Claude chat next to the message box; each chat remembers its choice. **Stop** (the square button) ends a reply that's still running.
@@ -21,6 +21,8 @@ One place on your Mac to manage the AI chats you already have: every Claude Code
 Everything runs on your computer. Nothing is sent anywhere except to the AI services you already use, the same way their own apps do.
 
 ## Install
+
+**On your Mac, the quick way:** have Claude Code on the Mac follow [MAC_SETUP.md](MAC_SETUP.md). It builds the app, puts it in Applications, connects your Relay and turns on cloud sessions.
 
 Switchboard runs on macOS, Linux and Windows. To run it from source you need [Node.js 22.13 or newer](https://nodejs.org) and Git.
 
@@ -146,32 +148,47 @@ The message and the reply show up as a live line on the board. Prompts you send 
 
 To use Grok models directly (as a chat inside the app), add **Grok API or other model API** with an xAI API key.
 
+### Claude Code cloud sessions (claude.ai/code)
+
+Your claude.ai/code sessions show up as full chats, live, about a second behind: every message, step, plan and sub-agent, with a reply box, **Stop** and a link to open the session on claude.ai. They come through [Switchboard Relay](#switchboard-relay-all-your-agents-from-anywhere): each session streams its own conversation there from a Claude Code hook, so there is nothing to do when you start a chat, and Claude doesn't have to remember to report.
+
+Set it up once per cloud environment. With the relay on, Settings → Accounts → **Switchboard Relay** → **Claude Code cloud sessions** shows the three steps with a Copy button: a line for the environment's setup script, the relay's host for its network access, and your agent token (`BOT_TOKEN`) as a network secret for that host. The relay's README has [the details](relay/README.md#claude-code-cloud-sessions-claudeaicode-live).
+
+- **Reply:** Switchboard posts it with Anthropic's own `claude -p --cloud <session>`, using the Claude account whose email the session runs as. The reply streams back in like the rest.
+- **Stop:** goes to the session through the relay; its next step ends the turn, as Stop on claude.ai would.
+- **Sub-agents:** click one under a chat (on its card or in the expanded chat) to read its own conversation. This works for Claude Code sessions on this computer too.
+- A session whose container has gone to sleep shows as idle; your message wakes it.
+
 ### Switchboard Relay (all your agents, from anywhere)
 
-Switchboard reads most agents from files on this Mac, so it can't see an agent running somewhere else, or a Grok bot while the Grok Bot app is closed. [Switchboard Relay](relay/README.md) is one small always-on MCP connector you deploy to your own Vercel account. Grok bots, Claude chats (the Claude app and claude.ai), Claude Code in the cloud or on other computers, Cursor, Codex and ChatGPT all connect to it as a custom MCP server and report what they do. Switchboard pulls from it every 20 seconds: what each agent is doing, its steps, the helper agents it started, its outputs. With the relay on, messages you send those agents wait on the relay until they collect them. Set it up under Settings → Accounts → **Switchboard Relay**, which shows each app's setup with copy buttons. Gmail and Granola stay on their own sign-ins and APIs.
+Switchboard reads most agents from files on this Mac, so it can't see an agent running somewhere else, or a Grok bot while the Grok Bot app is closed. [Switchboard Relay](relay/README.md) is one small always-on MCP connector you deploy to your own Vercel account. Grok bots, Claude chats (the Claude app and claude.ai), Claude Code in the cloud or on other computers, Cursor, Codex and ChatGPT all connect to it as a custom MCP server and report what they do. Switchboard pulls from it every 20 seconds: what each agent is doing, its steps, the helper agents it started, its outputs. With the relay on, messages you send those agents wait on the relay until they collect them. Set it up under Settings → Accounts → **Switchboard Relay** (paste your `relay-setup.json` or Vercel `.env` lines in one click via **Paste .env / JSON**; **Test** verifies both `APP_TOKEN` and `BOT_TOKEN`). Gmail and Granola stay on their own sign-ins and APIs.
 
 ### Granola
 
-Found automatically. The app reads the meeting notes the Granola app keeps on your Mac.
+Found automatically. The app reads the meeting notes the Granola app keeps on your Mac (and shows live cache status and meeting count on its card in Settings → Accounts).
 
 ### Gmail (read-only)
 
-Google requires your own small OAuth app for this. It takes about five minutes, once:
+Google requires your own small OAuth app for this. It takes about two minutes, once:
 
 1. Go to [Google Cloud Console](https://console.cloud.google.com), create a project, and turn on the **Gmail API**.
 2. Under **Google Auth Platform**, set up the consent screen (External, add yourself as a test user).
-3. Under **Clients**, create a client of type **Desktop app**. Copy the client ID and secret.
-4. In this app: **Accounts → Add account → Gmail**, paste both, save, then press **Sign in with Google**.
+3. Under **Clients**, create a client of type **Desktop app** and download its JSON file.
+4. In this app: **Accounts → Add account → Gmail → Import Google JSON…** (or paste client ID and secret), save, then press **Sign in with Google**.
 
 The app only asks for read-only access and never sends mail.
 
 ### Cursor cloud agents
 
-**Add account → Advanced → Cursor cloud agents** with an API key from the Cursor dashboard.
+**Add account → Advanced → Cursor cloud agents** with an API key from the Cursor dashboard (use **Test key** on the card to verify it).
 
 ## Let your agents use the board
 
-Under Settings → **Accounts**, press **Add Switchboard tools to my agents**. This adds a small MCP server to every Claude Code and Codex account, so any session can:
+- **Claude Code & Codex:** Under Settings → **Accounts**, **Let agents use Switchboard** automatically registers the local `sb` MCP server in every Claude Code and Codex account folder.
+- **Claude Desktop & Cursor (local, no Relay needed):** Click **Connect agents** (in Settings → Accounts or `+` in the dock) for 1-click local MCP setup in `claude_desktop_config.json` and `~/.cursor/mcp.json`.
+- **Connection diagnostics:** Click **Check** in Settings → Accounts (or run `Check connections` from ⌘K) to verify the local bus, Relay tokens, and every account at once.
+
+Any connected session can:
 
 - list your cards and read them,
 - send work to another agent (and wait for its reply),

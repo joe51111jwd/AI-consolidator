@@ -319,5 +319,46 @@ test('the Postgres store creates its tables once and maps rows back to events', 
   assert.deepEqual(await s.eventsAfter(0, 10), [{ type: 'action', text: 'hi', id: 7 }]);
   assert.equal(await s.head(), 7);
   assert.deepEqual((await s.takeTasks('k')).map((t) => t.text), ['a', 'b']);
-  assert.equal(sent.filter((t) => t.startsWith('CREATE TABLE')).length, 3);
+  // events, tasks, kv, and the four cloud-session tables, each created once.
+  assert.equal(sent.filter((t) => t.startsWith('CREATE TABLE')).length, 7);
 });
+
+test('MCP handles CORS preflight, .well-known probes, HEAD, and clients without text/event-stream Accept', async () => {
+  const opt = await fetch(`${base}/mcp`, { method: 'OPTIONS' });
+  assert.equal(opt.status, 204, 'OPTIONS preflight works without auth');
+  assert.equal(opt.headers.get('access-control-allow-origin'), '*');
+  assert.match(opt.headers.get('access-control-allow-headers') || '', /Authorization/i);
+
+  const wk = await fetch(`${base}/.well-known/oauth-protected-resource`);
+  assert.equal(wk.status, 404);
+  assert.equal(wk.headers.get('access-control-allow-origin'), '*');
+
+  assert.equal((await fetch(`${base}/mcp`, { method: 'HEAD' })).status, 401);
+  assert.equal((await fetch(`${base}/mcp`, { method: 'HEAD', headers: { Authorization: 'Bearer bot-secret' } })).status, 200);
+
+  // Clients that send only Accept: application/json, */*, or omit Accept used to fail with 406.
+  for (const accept of ['application/json', '*/*', null]) {
+    const headers = { Authorization: 'Bearer bot-secret', 'Content-Type': 'application/json' };
+    if (accept) headers.Accept = accept;
+    const r = await fetch(`${base}/mcp?app=cursor`, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }) });
+    assert.equal(r.status, 200, `Accept=${accept} returned ${r.status}`);
+    const j = await r.json();
+    assert.deepEqual(j, { jsonrpc: '2.0', id: 1, result: {} });
+  }
+  assert.equal((await events()).all.length, 0, 'ping does not emit a connected event');
+
+  // Flexible token delivery on /mcp only (bare Authorization, X-API-Key, ?token=).
+  for (const [p, headers] of [
+    ['/mcp', { Authorization: 'bot-secret', 'Content-Type': 'application/json' }],
+    ['/mcp', { 'X-API-Key': 'bot-secret', 'Content-Type': 'application/json' }],
+    ['/mcp?token=bot-secret', { 'Content-Type': 'application/json' }],
+  ]) {
+    const r = await fetch(base + p, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'ping' }) });
+    assert.equal(r.status, 200, `${p} ${JSON.stringify(headers)} -> ${r.status}`);
+  }
+  // /api/* stays strictly Authorization: Bearer <APP_TOKEN>.
+  assert.equal((await fetch(`${base}/api/health`, { headers: { Authorization: 'app-secret' } })).status, 401);
+  assert.equal((await fetch(`${base}/api/health`, { headers: { 'X-API-Key': 'app-secret' } })).status, 401);
+  assert.equal((await fetch(`${base}/api/health?token=app-secret`)).status, 401);
+});
+

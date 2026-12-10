@@ -17,6 +17,7 @@ const apiChat = require('./sources/apiChat.cjs');
 const grokbot = require('./sources/grokbot.cjs');
 const claudeDesktop = require('./sources/claudeDesktop.cjs');
 const approvals = require('./approvals.cjs');
+const onboarding = require('./onboarding.cjs');
 
 const events = new EventEmitter();
 const emit = (e) => events.emit('event', e);
@@ -59,6 +60,7 @@ function saveAccount(a) {
   id, a.kind, a.label, a.color || (prev && prev.color) || PALETTE[n % PALETTE.length], JSON.stringify(a.config || {}), Date.now());
   for (const [k, v] of Object.entries(a.secrets || {})) if (v) secrets.set(secretKey(a.kind, id, k), v);
   invalidate();
+  emit({ type: 'account-saved', id, kind: a.kind });
   return id;
 }
 function secretKey(kind, id, k) {
@@ -94,10 +96,14 @@ async function claudeLogin(id, { email } = {}) {
   if (logins.has(id)) logins.get(id).abort();
   const ctl = new AbortController(); logins.set(id, ctl);
   emit({ type: 'auth', accountId: id, phase: 'waiting' });
+  let lastUrl = null;
   try {
     const st = await claudeCode.login(a, {
       email, signal: ctl.signal,
-      onOutput: (line) => { const m = line.match(/https:\/\/(?:claude\.ai|console\.anthropic\.com|platform\.claude\.com)\/\S+/); if (m) emit({ type: 'auth', accountId: id, phase: 'waiting', url: m[0] }); },
+      onOutput: (line) => {
+        const u = claudeCode.extractAuthUrl(line);
+        if (u && u !== lastUrl) { lastUrl = u; emit({ type: 'auth', accountId: id, phase: 'waiting', url: u }); }
+      },
     });
     setAuth(id, st); invalidate();
     emit({ type: 'auth', accountId: id, phase: 'done', status: st });
@@ -116,13 +122,15 @@ async function claudeLogout(id) {
   return st;
 }
 
-function firstRunSetup() {
-  if (db.get('SELECT COUNT(*) AS n FROM accounts').n > 0) return;
-  claudeCode.detect().forEach((dir, i) => saveAccount({ kind: 'claude-code', label: i === 0 ? 'Claude' : `Claude ${i + 1}`, config: { configDir: dir } }));
-  if (codex.hasSessions()) saveAccount({ kind: 'codex', label: 'Codex', config: {} });
-  if (granola.detect().length) saveAccount({ kind: 'granola', label: 'Granola', config: {} });
-  // Grok Bot is a Mac app: elsewhere its card only comes when its data is there.
-  if (IS_MAC || grokbot.status().installed) saveAccount({ kind: 'grok-bot', label: 'Grok Bot', config: {} });
+// Nothing is connected by itself: onboarding offers what it finds here (see onboarding.cjs).
+function firstRunSetup() { onboarding.firstRun(); }
+function onboardingFound() {
+  let claudeApp = false; try { claudeApp = claudeDesktop.agentSessions().length > 0; } catch {}
+  return onboarding.items({
+    claude: claudeCode.detect(), codex: codex.hasSessions(), granola: granola.detect().length > 0,
+    // The app on a Mac, or its data anywhere (as the old first run did on other systems).
+    grokBot: grokbot.status().installed, claudeApp,
+  });
 }
 
 // ---------- entities ----------
@@ -907,14 +915,71 @@ function mcpConfigPath() {
   return mcpPathMemo;
 }
 
+async function gmailConnect(id) {
+  const a = account(id);
+  if (!a || a.kind !== 'gmail') throw new Error('Not a Gmail account');
+  emit({ type: 'gmail-auth', accountId: id, phase: 'waiting' });
+  try {
+    const email = await gmail.connect(a, {
+      onUrl: (url) => emit({ type: 'gmail-auth', accountId: id, phase: 'waiting', url }),
+    });
+    const cur = account(id);
+    if (cur) { cur.config.email = email; saveAccount(cur); }
+    emit({ type: 'gmail-auth', accountId: id, phase: 'done', email });
+    emit({ type: 'entities-changed' });
+    return email;
+  } catch (e) {
+    emit({ type: 'gmail-auth', accountId: id, phase: 'error', error: e.message });
+    throw e;
+  }
+}
+
+function gmailConnectCancel(id) {
+  return gmail.connectCancel(id);
+}
+
+async function testAccount(id) {
+  const a = account(id);
+  if (!a) throw new Error('Account not found');
+  switch (a.kind) {
+    case 'claude-code': {
+      const st = await claudeStatus(id);
+      return { ok: !!st.loggedIn, detail: st.loggedIn ? (st.email ? `Signed in as ${st.email}` : 'Signed in') : (st.cli ? 'Not signed in' : 'Claude CLI not found') };
+    }
+    case 'cursor':
+      return cursor.test(a);
+    case 'anthropic-api':
+    case 'openai-compatible':
+      return apiChat.test(a);
+    case 'granola': {
+      const st = granola.status(a);
+      return { ok: st.found, detail: st.found ? `${st.meetings} meetings (${st.name})` : 'Granola cache not found' };
+    }
+    case 'codex': {
+      const bin = (a.config && a.config.bin) || which('codex');
+      return { ok: !!bin, detail: bin ? 'Codex CLI found' : 'Codex CLI not found' };
+    }
+    case 'grok-bot': {
+      const st = grokbot.status();
+      return { ok: st.installed && st.cache, detail: st.installed ? `${st.bots} bots` : 'Grok Bot app not found' };
+    }
+    case 'gmail': {
+      const ok = secrets.has(`gmail:${a.id}:refresh`);
+      return { ok, detail: ok ? (a.config.email || 'Connected') : 'Not connected' };
+    }
+    default:
+      return { ok: true, detail: 'Configured' };
+  }
+}
+
 module.exports = {
-  events, accounts, publicAccount, account, saveAccount, deleteAccount, firstRunSetup,
+  events, accounts, publicAccount, account, saveAccount, deleteAccount, firstRunSetup, onboardingFound,
   claudeStatus, claudeLogin, claudeLoginCancel, claudeLogout,
   entities, invalidate, transcriptFor, find, label,
   prompt, stopRun, runs, sentReplies, recordFlow, flowsFor, edges, saveEdge, deleteEdge, forwardFinished, makeBoard, quickAsk, internalArgs,
   brain, setBrain, appendBrain, saveOutput, saveNote, deleteEntity,
   board, saveBoard, deleteBoardNodes,
   clients, saveClient, due, suggestions, usageSummary, chief, chiefHistory, pickAccount, addFinder, addExtraEntities, requestRegroup, use,
-  gmailConnect: (id) => gmail.connect(account(id)).then((email) => { const a = account(id); a.config.email = email; saveAccount(a); return email; }),
+  gmailConnect, gmailConnectCancel, testAccount,
   BRAIN,
 };

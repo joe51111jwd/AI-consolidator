@@ -28,7 +28,9 @@ const OPENED = path.join(os.tmpdir(), `switchboard-e2e-${RUN}-opened.log`);
 const NOTIFY = path.join(os.tmpdir(), `switchboard-e2e-${RUN}-notify.log`);
 // Own folder and port per run, so two runs (or a run beside the installed app) never collide.
 const PORT = String(47911 + (process.pid % 2000));
-process.on('exit', () => { if (!process.env.SB_KEEP) for (const p of [HOME, LOG, LOGINS, OPENED, NOTIFY]) { try { fs.rmSync(p, { recursive: true, force: true }); } catch {} } });
+// A second, empty home for the first-launch (Welcome) checks: a brand-new install.
+const FRESH = path.join(os.tmpdir(), `switchboard-e2e-${RUN}-fresh`);
+process.on('exit', () => { if (!process.env.SB_KEEP) for (const p of [HOME, FRESH, LOG, LOGINS, OPENED, NOTIFY]) { try { fs.rmSync(p, { recursive: true, force: true }); } catch {} } });
 const shot = async (name) => { if (process.env.SB_SHOTS && page) await page.screenshot({ path: path.join(process.env.SB_SHOTS, `${name}.png`) }).catch(() => {}); };
 
 const S = {
@@ -47,7 +49,7 @@ const S = {
 // A Claude Code session file as the CLI writes it. `mtime` (ms) backdates the file. A turn's content
 // is text, or a list of blocks (tool_use, tool_result) for plans, steps and recaps.
 function writeSession(configDir, cwd, sid, turns, mtime) {
-  const f = path.join(HOME, configDir, 'projects', cwd.replace(/[/.]/g, '-'), `${sid}.jsonl`);
+  const f = path.join(HOME, configDir, 'projects', cwd.replace(/[\\/:.]/g, '-'), `${sid}.jsonl`);
   const ts = new Date(mtime || Date.now()).toISOString();
   fs.mkdirSync(path.dirname(f), { recursive: true });
   fs.writeFileSync(f, turns.map(([role, content], i) => JSON.stringify(role === 'user'
@@ -106,13 +108,31 @@ let mock, app, page;
 const api = (ch, ...args) => page.evaluate(([c, a]) => window.sbBridge.call(c, ...a), [ch, args]);
 const node = (id) => page.locator(`.react-flow__node[data-id="${id}"]`);
 
-async function launch() {
-  const env = {
-    ...process.env, HOME, PATH: `${BIN}:${process.env.PATH}`, SB_PORT: PORT,
-    SB_TEST_LOG: LOG, SB_TEST_LOGINS: LOGINS, SB_TEST_OPEN_LOG: OPENED, SB_TEST_NOTIFY_LOG: NOTIFY, SB_USER_DATA: path.join(HOME, 'electron-profile'), SB_TEST_ACCESSIBILITY: '0', ...mock.env,
+// The test home for a child process. Windows finds the home folder through USERPROFILE and app
+// data through APPDATA; its PATH is spelled Path, and two spellings in one environment would leave
+// which one wins to chance, so there is one PATH, with the stand-ins first.
+const WIN = process.platform === 'win32';
+function homeEnv(extra = {}) {
+  const env = { ...process.env };
+  const sys = env.PATH || env.Path || '';
+  for (const k of Object.keys(env)) if (k.toUpperCase() === 'PATH') delete env[k];
+  return {
+    ...env, HOME, USERPROFILE: HOME, PATH: `${BIN}${path.delimiter}${sys}`,
+    ...(WIN ? { APPDATA: APP_DATA, LOCALAPPDATA: path.join(HOME, 'AppData', 'Local') } : {}),
+    ...extra,
   };
+}
+
+// home: another home folder (the fresh-install checks); there the board may have no cards to wait for.
+async function launch({ home = HOME, extraEnv = {} } = {}) {
+  const appData = home === HOME ? APP_DATA : require('../electron/util.cjs').appDataDir(home);
+  const env = homeEnv({
+    ...(home === HOME ? {} : { HOME: home, USERPROFILE: home, ...(WIN ? { APPDATA: appData, LOCALAPPDATA: path.join(home, 'AppData', 'Local') } : {}) }),
+    SB_PORT: PORT,
+    SB_TEST_LOG: LOG, SB_TEST_LOGINS: LOGINS, SB_TEST_OPEN_LOG: OPENED, SB_TEST_NOTIFY_LOG: NOTIFY, SB_USER_DATA: path.join(home, 'electron-profile'), SB_TEST_ACCESSIBILITY: '0', ...mock.env, ...extraEnv,
+  });
   delete env.ANTHROPIC_API_KEY; delete env.CLAUDE_CONFIG_DIR; delete env.ELECTRON_RUN_AS_NODE;
-  if (process.platform === 'linux') env.XDG_CONFIG_HOME = APP_DATA;
+  if (process.platform === 'linux') env.XDG_CONFIG_HOME = appData;
   const args = [ROOT];
   if (process.platform === 'linux') args.unshift('--no-sandbox', '--password-store=basic');
   if (process.platform === 'darwin') args.unshift('--use-mock-keychain');
@@ -120,13 +140,21 @@ async function launch() {
   // SB_APP_LOG=<file> keeps the app's own console output (main process and renderer) for debugging.
   if (process.env.SB_APP_LOG) { const w = fs.createWriteStream(process.env.SB_APP_LOG, { flags: 'a' }); app.process().stdout.pipe(w); app.process().stderr.pipe(w); }
   page = await app.firstWindow();
+  // macOS fits a new window to the screen, and CI Macs have a 1024 px one: give the window the size it
+  // asks for (1480×940, as it gets on Linux) so every system tests the same layout. Narrow windows
+  // have their own checks.
+  if (process.platform === 'darwin') {
+    await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.setBounds({ x: 0, y: 0, width: 1480, height: 940 }); });
+    await page.waitForFunction(() => window.innerWidth >= 1400, null, { timeout: 5000 }).catch(() => {});
+  }
   await page.evaluate(TOAST_LOG).catch(() => {});
   page.setDefaultTimeout(8000);
   page.on('pageerror', (e) => console.log('    [page error]', e.message));
   // The guided tour starts by itself on first launch and blocks clicks; the tour has its own check.
   await page.evaluate(() => { localStorage.setItem('sb.tourDone', 'test'); window.__sbTour?.(false); });
-  // The board is the home: ready once its cards are on screen.
-  await page.locator('.react-flow__node').first().waitFor({ state: 'visible', timeout: 30000 });
+  // The board is the home: ready once its cards are on screen (an empty home has none: ready once drawn).
+  if (home === HOME) await page.locator('.react-flow__node').first().waitFor({ state: 'visible', timeout: 30000 });
+  else await page.waitForFunction(() => typeof window.__sbWelcome === 'function' && !!document.querySelector('.react-flow'), null, { timeout: 30000 });
   await page.evaluate(() => window.__sbTour?.(false));
 }
 async function quit() { if (app) await app.close().catch(() => {}); app = null; }
@@ -275,7 +303,7 @@ async function htmlDrag(sourceSelector, target) {
   }, [sourceSelector, target]);
 }
 function sb(...args) {
-  return execFileSync(process.execPath, [path.join(ROOT, 'electron', 'cli', 'sb.cjs'), ...args], { env: { ...process.env, HOME }, encoding: 'utf8', timeout: 30000 });
+  return execFileSync(process.execPath, [path.join(ROOT, 'electron', 'cli', 'sb.cjs'), ...args], { env: homeEnv(), encoding: 'utf8', timeout: 30000 });
 }
 
 // A fake Grok Bot app cache under the test HOME: the same <base32(key)>.blob JSON files the real
@@ -361,6 +389,9 @@ async function notificationChecks() {
   await check('a chat that finishes while Switchboard is in the back notifies; clicking it opens that chat', async () => {
     await view('Board');
     await closeInspector();
+    // To-dos already due (Gmail threads, the CRM) are counted first, so none of them lands in the same
+    // moment as this chat's reply and turns its notification into a summary (seen on a CI Mac).
+    await nt({ check: true });
     await nt({ front: false, reset: true });
     const n0 = notes().length;
     const title = await titleOf(S.crew);
@@ -414,7 +445,11 @@ async function notificationChecks() {
     const box = page.getByTestId('notify-settings');
     await box.scrollIntoViewIfNeeded();
     assert(/Notifications/.test(await box.innerText()), 'the section is there');
-    for (const k of ['finished', 'waiting', 'grok', 'todo', 'onlyAway', 'badge']) assert((await box.getByTestId(`notify-${k}`).count()) === 1, `a switch for ${k}`);
+    for (const k of ['finished', 'waiting', 'grok', 'todo', 'onlyAway', 'badge']) {
+      // Windows taskbar icons have no count badge, so it has no switch there.
+      const want = k === 'badge' && WIN ? 0 : 1;
+      assert((await box.getByTestId(`notify-${k}`).count()) === want, `${want ? 'a' : 'no'} switch for ${k}`);
+    }
     assert((await box.getByTestId('notify-onlyAway').getAttribute('aria-checked')) === 'false', '"Only when not in front" starts off');
     const sw = box.getByTestId('notify-onlyAway');
     await until(async () => (await sw.isEnabled()), 'loaded');
@@ -562,7 +597,7 @@ async function main() {
   {
     const cwd = path.join(os.tmpdir(), 'scratch-workspaces', 'e2e', 'scratch-1');
     const sid = S.scratch.split(':')[2];
-    const f = path.join(HOME, '.claude', 'projects', cwd.replace(/[/.]/g, '-'), `${sid}.jsonl`);
+    const f = path.join(HOME, '.claude', 'projects', cwd.replace(/[\\/:.]/g, '-'), `${sid}.jsonl`);
     const ts = new Date().toISOString();
     fs.mkdirSync(path.dirname(f), { recursive: true });
     fs.writeFileSync(f, [
@@ -961,7 +996,7 @@ async function main() {
     const sid = S.news.split(':')[2];
     const cwd = path.join(HOME, 'code', 'newsletter');
     const ts = new Date().toISOString();
-    fs.appendFileSync(path.join(HOME, '.claude-3', 'projects', cwd.replace(/[/.]/g, '-'), `${sid}.jsonl`), [
+    fs.appendFileSync(path.join(HOME, '.claude-3', 'projects', cwd.replace(/[\\/:.]/g, '-'), `${sid}.jsonl`), [
       { type: 'user', sessionId: sid, cwd, timestamp: ts, uuid: `${sid}-ctx-1`, message: { role: 'user', content: 'Add a second example for Grant Landscaping.' } },
       { type: 'assistant', sessionId: sid, cwd, timestamp: ts, uuid: `${sid}-ctx-2`, message: { id: 'msg_ctx_news', role: 'assistant', model: 'claude-sonnet-5-5', content: [{ type: 'text', text: 'Added a Grant Landscaping example under the first one.' }], usage: { input_tokens: 10, output_tokens: 5 } } },
     ].map((x) => JSON.stringify(x)).join('\n') + '\n');
@@ -1431,6 +1466,125 @@ async function main() {
     await page.keyboard.press('Escape');
     await until(async () => (await box.count()) === 0, 'Escape closes it');
   });
+  await check('Relay Test catches a wrong BOT_TOKEN, .env paste fixes it, and Accounts Check reports connection health', async () => {
+    await view('Accounts');
+    const box = page.getByTestId('relay');
+    await box.getByTestId('relay-bot-token').fill('wrong-bot-token');
+    await box.getByTestId('relay-bot-save').click();
+    await box.getByTestId('relay-test').click();
+    await until(async () => /Agent token failed/.test(await box.getByTestId('relay-bot-check').innerText()), 'wrong BOT_TOKEN is flagged');
+    assert(/BOT_TOKEN on Vercel/.test(await box.getByTestId('relay-bot-error').innerText()), 'explains the BOT_TOKEN mismatch');
+
+    await box.getByTestId('relay-paste-toggle').click();
+    await box.getByTestId('relay-paste-input').fill(`RELAY_URL=${relay.url}/mcp\nAPP_TOKEN=e2e-app-token\nBOT_TOKEN=e2e-bot-token`);
+    await box.getByTestId('relay-paste-apply').click();
+    await until(async () => /Agent token ok/.test(await box.getByTestId('relay-bot-check').innerText()), 'pasted .env verifies both APP_TOKEN and BOT_TOKEN');
+
+    await page.getByTestId('accounts-check').click();
+    const report = page.getByTestId('connections-report');
+    await report.waitFor();
+    const text = await report.innerText();
+    assert(/Local Switchboard bus/.test(text) && /Switchboard Relay/.test(text) && /APP_TOKEN \+ BOT_TOKEN verified/.test(text), text);
+  });
+  await check('Connect your agents offers 1-click local MCP for Cursor and preserves existing servers', async () => {
+    const cursorCfg = path.join(HOME, '.cursor', 'mcp.json');
+    fs.mkdirSync(path.dirname(cursorCfg), { recursive: true });
+    fs.writeFileSync(cursorCfg, JSON.stringify({ mcpServers: { existing: { command: 'echo', args: ['hi'] } } }, null, 2));
+    await view('Accounts');
+    await page.getByTestId('accounts-connect').click();
+    const box = page.getByTestId('connect-agents');
+    await box.waitFor();
+    const btn = box.getByTestId('local-mcp-btn-cursor');
+    await btn.click();
+    await until(async () => /Disconnect/.test(await btn.innerText()), 'Cursor connected locally');
+    const afterInstall = JSON.parse(fs.readFileSync(cursorCfg, 'utf8'));
+    assert(afterInstall.mcpServers.existing && afterInstall.mcpServers.switchboard, 'added switchboard while keeping existing MCP servers');
+    await btn.click();
+    await until(async () => /Connect/.test(await btn.innerText()), 'Cursor disconnected locally');
+    const afterRemove = JSON.parse(fs.readFileSync(cursorCfg, 'utf8'));
+    assert(afterRemove.mcpServers.existing && !afterRemove.mcpServers.switchboard, 'removed only switchboard');
+    await page.keyboard.press('Escape');
+    await until(async () => (await box.count()) === 0, 'Escape closes it');
+    await view('Board');
+  });
+  // A claude.ai/code cloud session: the real streamer (relay/cloud/switchboard-sync.cjs) runs in a
+  // fake container (its own home folder with a Claude Code transcript) and sends to this relay.
+  await check('a cloud session streams in through the relay: a full chat with its sub-agent, a reply goes in with claude --cloud, and Stop reaches it', async () => {
+    const box = path.join(HOME, 'cloud-container');
+    const proj = path.join(box, '.claude', 'projects', '-home-user-harbor-site');
+    fs.mkdirSync(path.join(proj, 'cli-1', 'subagents'), { recursive: true });
+    const main = path.join(proj, 'cli-1.jsonl');
+    const L = (o) => `${JSON.stringify({ sessionId: 'cli-1', cwd: '/home/user/harbor-site', timestamp: new Date().toISOString(), ...o })}\n`;
+    fs.writeFileSync(main, L({ type: 'user', uuid: 'u1', message: { role: 'user', content: 'Fix the menu page on mobile' } })
+      + L({ type: 'assistant', uuid: 'a1', message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'Looking at the menu page styles now.' }] } })
+      + L({ type: 'assistant', uuid: 'a2', message: { id: 'm2', role: 'assistant', content: [{ type: 'tool_use', id: 't1', name: 'Task', input: { description: 'Check the breakpoints', prompt: 'Find the CSS breakpoints' } }] } })
+      + L({ type: 'ai-title', aiTitle: 'Harbor menu page on mobile' }));
+    // The sub-agent finished five minutes ago: its dot is done, however recently its lines got here.
+    const earlier = new Date(Date.now() - 5 * 60000).toISOString();
+    fs.writeFileSync(path.join(proj, 'cli-1', 'subagents', 'agent-b1.jsonl'), L({ type: 'user', isSidechain: true, uuid: 's1', timestamp: earlier, message: { role: 'user', content: 'Find the CSS breakpoints' } })
+      + L({ type: 'assistant', isSidechain: true, uuid: 's2', timestamp: earlier, message: { id: 'm3', role: 'assistant', content: [{ type: 'text', text: 'The menu grid breaks below 480px.' }] } }));
+    const streamer = require('child_process').spawn(process.execPath, [path.join(ROOT, 'relay', 'cloud', 'switchboard-sync.cjs'), 'daemon'], {
+      env: { ...process.env, HOME: box, USERPROFILE: box, CLAUDE_CONFIG_DIR: path.join(box, '.claude'), SWITCHBOARD_RELAY_URL: relay.url, SWITCHBOARD_RELAY_TOKEN: 'e2e-bot-token',
+        CLAUDE_CODE_REMOTE_SESSION_ID: 'cse_01E2eCloud', CLAUDE_CODE_SESSION_ID: 'cli-1', CLAUDE_CODE_USER_EMAIL: 'owner@example.com', HTTPS_PROXY: '', https_proxy: '' },
+      stdio: 'ignore',
+    });
+    const id = 'cs:session_01E2eCloud';
+    try {
+      const e = await until(async () => { await api('cloud:sync'); const x = await ent(id); return x && x.meta.subagents && x.meta.subagents.length === 1 ? x : false; }, 'the cloud session has a card', 20000);
+      assert(e.title === 'Harbor menu page on mobile', `titled by Claude's own title (${e.title})`);
+      assert(e.status === 'running' && e.meta.cloud.alive && e.meta.url === 'https://claude.ai/code/session_01E2eCloud', JSON.stringify({ st: e.status, c: e.meta.cloud, url: e.meta.url }));
+      assert(e.meta.subagents[0].status === 'done' && e.meta.subagents[0].title === 'Find the CSS breakpoints', `the sub-agent that finished earlier is done (${JSON.stringify(e.meta.subagents[0])})`);
+      assert(/cloud/.test(e.meta.account) && e.meta.project === 'harbor-site' && e.meta.category === 'coding', `${e.meta.account} / ${e.meta.project} / ${e.meta.category}`);
+      await center(id, 0.8);
+      assert((await node(id).getByTestId('cloud-chip').innerText()) === 'Cloud', 'its card says it runs in the cloud');
+      await node(id).click();
+      await until(async () => /Looking at the menu page styles now/.test(await page.locator('.inspector').innerText()), 'the open chat shows the conversation');
+      assert((await page.locator('.inspector .insp-head button[title="Open in Claude"]').count()) === 1, 'it opens on claude.ai');
+      await shot('cloud-chat');
+
+      // It works on claude.ai, so its Stop goes through the relay to the session's streamer.
+      await page.locator('.inspector').getByTestId('stop-run').click();
+      const flag = path.join(box, '.switchboard-cloud', 'stop');
+      await until(() => fs.existsSync(flag), 'the stop reached the session', 15000);
+
+      // A reply goes in with the documented `claude -p --cloud`, as the account the session runs as. It
+      // has two lines, quotes, & and %: on Windows, claude.cmd's cmd.exe would mangle those in an
+      // argument, so the message goes in on stdin and must arrive exactly as typed.
+      const reply = 'Use a single column below 480px.\nKeep "Order now" & the 100% width banner.';
+      const input = page.locator('.inspector textarea');
+      await input.fill(reply);
+      await input.press('Enter');
+      const sent = await until(() => calls().find((c) => c.cloud && /single column/.test(c.prompt)), 'the reply went to claude --cloud');
+      assert(sent.cloud === 'https://claude.ai/code/session_01E2eCloud', `sent to ${sent.cloud}`);
+      assert(sent.prompt.trim() === reply, `the message arrived as typed: ${JSON.stringify(sent.prompt)}`);
+      assert(!sent.args.includes(reply), 'on stdin, not in the command line');
+
+      // New lines show up about a second after the session writes them.
+      fs.appendFileSync(main, L({ type: 'user', uuid: 'u2', message: { role: 'user', content: 'Use a single column below 480px' } })
+        + L({ type: 'assistant', uuid: 'a3', message: { id: 'm4', role: 'assistant', content: [{ type: 'text', text: 'Switched the menu to one column on small screens.' }] } }));
+      await until(async () => /Switched the menu to one column/.test(await page.locator('.inspector').innerText()), 'a new reply streams into the open chat', 15000);
+      await until(async () => (await ent(id)).status !== 'running', 'a finished turn is no longer working', 15000);
+      await closeCard();
+      await center(id, 0.8);
+      // Its card shows the newest reply (or its summary), not an empty line from the posted message.
+      await until(async () => { const t = await node(id).innerText(); return !/Nothing yet/.test(t) && /Switched the menu to one column|Gist:/.test(t); }, 'its card shows what the chat said last');
+
+      // The sub-agent opens as its own chat, with a way back.
+      await closeCard();
+      await center(id, 0.8);
+      await node(id).locator('.sub-row').first().click();
+      await until(async () => /The menu grid breaks below 480px/.test(await page.locator('.inspector').innerText()), 'the sub-agent opens with its own conversation');
+      const back = page.locator('.inspector').getByTestId('sub-parent');
+      assert(/Harbor menu page on mobile/.test(await back.innerText()), 'it names the chat that started it');
+      assert((await page.locator('.inspector textarea').count()) === 0, 'a sub-agent takes no messages');
+      await shot('cloud-subagent');
+      await back.click();
+      await until(async () => (await page.locator('.inspector .insp-head .title').innerText()) === 'Harbor menu page on mobile', 'back to the chat');
+      await closeCard();
+    } finally {
+      streamer.kill();
+    }
+  });
   await check('adding a bot means adding the connector: Done waits until the bot connects', async () => {
     await view('Accounts');
     await page.locator('.page-h button', { hasText: 'Add account' }).click();
@@ -1839,6 +1993,15 @@ async function main() {
     await toast(/Google sign-in was cancelled/);
     fs.rmSync(OPENED, { force: true });
   });
+  await check('cancelling Gmail sign-in from Switchboard stops waiting right away', async () => {
+    const card = page.locator('.accounts-grid .card', { hasText: 'Gmail' });
+    await card.locator('button', { hasText: 'Sign in with Google' }).click();
+    await until(async () => /Waiting for Google/.test(await card.innerText()), 'waiting for Google');
+    await card.getByTestId(`gmail-cancel-${gm.id}`).click();
+    await toast(/Google sign-in was cancelled/);
+    await until(async () => (await card.locator('button', { hasText: 'Sign in with Google' }).count()) === 1, 'back to Sign in with Google');
+    fs.rmSync(OPENED, { force: true });
+  });
   await check('Sign in with Google: consent page, loopback redirect, code exchange with PKCE', async () => {
     const card = page.locator('.accounts-grid .card', { hasText: 'Gmail' });
     await card.locator('button', { hasText: 'Sign in with Google' }).click();
@@ -2237,6 +2400,20 @@ async function main() {
     const r = await tag.boundingBox(); const vp = page.viewportSize() || await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     assert(r.x > vp.width / 2 && r.y > vp.height / 2, `bottom-right (${Math.round(r.x)},${Math.round(r.y)})`);
   });
+  await check('in a narrow window the board tools go under an open card, so its Close button works', async () => {
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1100, 900));
+    await page.waitForFunction(() => window.innerWidth <= 1120, null, { timeout: 5000 });
+    try {
+      await center(S.menu, 0.8);
+      await node(S.menu).click();
+      await page.locator('.inspector').waitFor();
+      await page.locator('.inspector .insp-head button[title="Close"]').click({ timeout: 4000 });
+      await until(async () => (await page.locator('.inspector').count()) === 0, 'the card closed');
+    } finally {
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1480, 940));
+      await page.waitForFunction(() => window.innerWidth >= 1400, null, { timeout: 5000 }).catch(() => {});
+    }
+  });
   await check('Settings opens from the gear and Escape closes it', async () => {
     await page.getByTestId('settings-btn').click();
     await until(async () => (await page.locator('.settings').count()) === 1, 'opened');
@@ -2262,12 +2439,116 @@ async function main() {
   });
 
   await chatControls();
+  await freshInstall();
 
   await quit();
   mock.close();
   const failed = results.filter((r) => !r.ok);
   console.log(`\n${results.length - failed.length} passed, ${failed.length} failed in ${Math.round((Date.now() - T0) / 1000)}s`);
   if (failed.length) { for (const f of failed) console.log(`  ✗ ${f.name}: ${f.err.split('\n')[0]}`); process.exit(1); }
+}
+
+// A brand-new install (an empty home with Claude Code and Codex data, and no Switchboard database):
+// nothing is connected until it's clicked in Welcome, which is shown once per build. Welcome, like the
+// tour, stays out of the way of a webdriver-driven app; window.__sbWelcome() runs its first-launch check.
+async function freshInstall() {
+  console.log('\nFirst launch on a new install');
+  await quit();
+  fs.rmSync(FRESH, { recursive: true, force: true });
+  for (const dir of ['.claude', '.claude-2']) fs.mkdirSync(path.join(FRESH, dir, 'projects'), { recursive: true });
+  fs.mkdirSync(path.join(FRESH, '.codex', 'sessions', '2026', '11', '16'), { recursive: true });
+  fs.writeFileSync(path.join(FRESH, '.codex', 'sessions', '2026', '11', '16', 'rollout-e2e.jsonl'), '');
+  await launch({ home: FRESH });
+  const welcome = () => page.getByTestId('welcome'); // page is a new one after a relaunch
+  const accounts = () => api('accounts');
+  const row = (id) => page.getByTestId(`welcome-${id}`);
+
+  await check('a new install connects nothing and opens Welcome with what it found; only the clicked one is added', async () => {
+    assert((await accounts()).length === 0, `no accounts on first launch (${(await accounts()).map((a) => a.kind).join(', ')})`);
+    assert((await api('settings:get', 'claudeAppSessions', true)) === false, 'Claude desktop app sessions start off');
+    assert((await welcome().count()) === 0, 'not shown to a webdriver-driven app by itself');
+    assert(await page.evaluate(() => window.__sbWelcome()), 'the first-launch check says it opened');
+    await until(async () => (await welcome().count()) === 1, 'Welcome opened');
+    for (const id of ['claude-code:~/.claude', 'claude-code:~/.claude-2', 'codex']) {
+      await until(async () => (await row(id).count()) === 1, `offers ${id}`);
+      assert((await row(id).locator('button', { hasText: 'Connect' }).count()) === 1, `${id} waits for a click`);
+    }
+    await sleep(800);
+    await shot('welcome');
+    assert((await accounts()).length === 0, 'still nothing connected while Welcome is open');
+    await row('codex').locator('button', { hasText: 'Connect' }).click();
+    await until(async () => (await row('codex').innerText()).includes('Connected'), 'Codex shows as connected');
+    const list = await until(async () => { const a = await accounts(); return a.length ? a : false; }, 'an account was added');
+    assert(list.length === 1 && list[0].kind === 'codex', `exactly the clicked one (${list.map((a) => a.kind).join(', ')})`);
+    for (const id of ['claude-code:~/.claude', 'claude-code:~/.claude-2']) assert((await row(id).locator('button', { hasText: 'Connect' }).count()) === 1, `${id} is still not connected`);
+    await row('claude-code:~/.claude-2').locator('button', { hasText: 'Connect' }).click();
+    await until(async () => (await row('claude-code:~/.claude-2').innerText()).includes('Connected'), 'the second Claude Code folder shows as connected');
+    const two = await accounts();
+    assert(two.length === 2 && two.some((a) => a.kind === 'claude-code' && a.config.configDir === '~/.claude-2'), `added ~/.claude-2 only (${JSON.stringify(two.map((a) => [a.kind, a.config.configDir]))})`);
+    assert((await row('claude-code:~/.claude').locator('button', { hasText: 'Connect' }).count()) === 1, '~/.claude is left alone');
+  });
+
+  await check('Done closes Welcome, starts the tour, and Welcome is not shown again after a relaunch', async () => {
+    // launch() marked the tour as done; Welcome's Done starts it all the same.
+    await page.getByTestId('welcome-done').click();
+    await until(async () => (await welcome().count()) === 0, 'Welcome closed');
+    assert((await api('onboard:status')).pending === false, 'remembered as finished');
+    await until(async () => (await page.getByTestId('tour').count()) === 1, 'the tour starts after Done');
+    await page.keyboard.press('Escape');
+    await until(async () => (await page.getByTestId('tour').count()) === 0, 'Escape closes the tour');
+    await quit();
+    await launch({ home: FRESH });
+    assert((await page.evaluate(() => window.__sbWelcome())) === false, 'the first-launch check does not open it again');
+    await sleep(500);
+    assert((await welcome().count()) === 0, 'Welcome stays closed');
+    const after = await accounts();
+    assert(after.length === 2 && after.every((a) => a.kind === 'codex' || a.config.configDir === '~/.claude-2'), `the same two accounts (${after.map((a) => a.kind).join(', ')})`);
+  });
+
+  await check('a new build opens Welcome again, keeping the connected accounts', async () => {
+    await quit();
+    await launch({ home: FRESH, extraEnv: { SB_TEST_BUILD_ID: 'e2e-next-build' } });
+    assert(await page.evaluate(() => window.__sbWelcome()), 'the first-launch check opens it for the new build');
+    await until(async () => (await welcome().count()) === 1, 'Welcome opened');
+    await until(async () => (await row('codex').innerText()).includes('Connected'), 'Codex is still connected');
+    await until(async () => (await row('claude-code:~/.claude-2').innerText()).includes('Connected'), '~/.claude-2 is still connected');
+    assert((await row('claude-code:~/.claude').locator('button', { hasText: 'Connect' }).count()) === 1, '~/.claude still offers Connect');
+    assert(!/Nothing is connected yet/.test(await welcome().innerText()), 'it does not say nothing is connected');
+    assert((await accounts()).length === 2, 'the same two accounts');
+    await page.getByTestId('welcome-done').click();
+    await until(async () => (await welcome().count()) === 0, 'Welcome closed');
+    await until(async () => (await page.getByTestId('tour').count()) === 1, 'the tour starts after Done');
+    await page.keyboard.press('Escape');
+    await until(async () => (await page.getByTestId('tour').count()) === 0, 'Escape closes the tour');
+    assert((await page.evaluate(() => window.__sbWelcome())) === false, 'and it stays closed for this build');
+  });
+
+  await check('Claude desktop app sessions, off on a new install, can be turned on later in Settings → Accounts', async () => {
+    await view('Accounts');
+    const sw = page.locator('[data-testid="claude-app-sessions"] [role="switch"]');
+    await until(async () => (await sw.getAttribute('aria-checked')) === 'false', 'the switch shows off');
+    await sw.click();
+    await until(async () => (await api('settings:get', 'claudeAppSessions', false)) === true, 'turning it on is saved');
+    await until(async () => (await sw.getAttribute('aria-checked')) === 'true', 'the switch shows on');
+    await view('Board');
+  });
+
+  await check('Relay reconnects automatically on restart without racing against secret unlocking', async () => {
+    const r = await startRelay();
+    try {
+      await api('relay:configure', { url: r.url, appToken: 'e2e-app-token', botToken: 'e2e-bot-token', enabled: true });
+      await until(async () => { const s = await api('relay:status'); return s.active && s.lastSync && s.lastSync.ok; }, 'synced before restart');
+      await quit();
+      await launch({ home: FRESH });
+      const st = await until(async () => { const s = await api('relay:status'); return s.active && s.lastSync && s.lastSync.ok ? s : false; }, 'synced cleanly after restart', 15000);
+      assert(st.lastSync.ok && !st.lastSync.error, `no startup race error: ${JSON.stringify(st.lastSync)}`);
+      const testRes = await api('relay:test');
+      assert(testRes.ok && testRes.botToken === 'ok', `both APP_TOKEN and BOT_TOKEN ready after restart: ${JSON.stringify(testRes)}`);
+    } finally {
+      await api('relay:configure', { enabled: false }).catch(() => {});
+      await r.close();
+    }
+  });
 }
 
 // Stop and the model picker in the open chat, on a chat of its own so nothing else depends on it.

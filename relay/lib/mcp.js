@@ -130,14 +130,47 @@ export function buildServer(store, { app: urlApp = null } = {}) {
   return server;
 }
 
+// Some MCP clients (and curl / custom connectors) send Accept: application/json, Accept: */*, or
+// omit Accept entirely. This server always responds with JSON (enableJsonResponse: true), yet the
+// SDK's StreamableHTTPServerTransport rejects POSTs with 406 unless Accept lists both
+// application/json and text/event-stream. Update both req.headers and req.rawHeaders (which
+// @hono/node-server reads) so compliant JSON-accepting clients always connect cleanly.
+function setReqHeader(req, name, value) {
+  const lower = name.toLowerCase();
+  if (req.headers) req.headers[lower] = value;
+  if (Array.isArray(req.rawHeaders)) {
+    let found = false;
+    for (let i = 0; i < req.rawHeaders.length; i += 2) {
+      if (String(req.rawHeaders[i]).toLowerCase() === lower) {
+        req.rawHeaders[i + 1] = value;
+        found = true;
+      }
+    }
+    if (!found) req.rawHeaders.push(name, value);
+  }
+}
+
+function normalizeMcpRequest(req, body) {
+  const accept = String((req.headers && req.headers.accept) || '').toLowerCase();
+  if (!accept || (!accept.includes('application/json') || !accept.includes('text/event-stream'))) {
+    if (!accept || accept.includes('*/*') || accept.includes('application/json') || accept.includes('text/event-stream')) {
+      setReqHeader(req, 'Accept', 'application/json, text/event-stream');
+    }
+  }
+  if (body !== undefined && !(req.headers && req.headers['content-type'])) {
+    setReqHeader(req, 'Content-Type', 'application/json');
+  }
+}
+
 // POST carries every JSON-RPC message. A stateless server has no stream to offer on GET and no
 // session to end on DELETE, so those get 405, which MCP clients expect and handle.
 export async function handleMcp(req, res, store, body, opts) {
   if (req.method !== 'POST') {
-    res.writeHead(405, { Allow: 'POST', 'Content-Type': 'application/json' });
+    res.writeHead(405, { ...(opts && opts.corsHeaders), Allow: 'POST, HEAD, OPTIONS', 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed: this server is stateless, send requests with POST.' }, id: null }));
     return;
   }
+  normalizeMcpRequest(req, body);
   // An app adding the connector starts with initialize: tell Switchboard it connected, so adding
   // a bot there can wait for it. Not an agent of its own, so it never becomes a card.
   const init = (Array.isArray(body) ? body : [body]).find((m) => m && m.method === 'initialize');

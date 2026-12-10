@@ -29,6 +29,22 @@ export interface ApprovalSummary {
 }
 export interface Approval { id: string; tool: string; chat: string | null; origin: string | null; accountId: string | null; summary: ApprovalSummary; createdAt: number; expiresAt: number }
 export type ApprovalChoice = 'once' | 'always' | 'deny';
+export interface ConnectionIssue { id: string; kind: string; label: string; severity: 'error' | 'warn'; detail: string }
+export interface LocalMcpTarget {
+  id: string; label: string; configPath: string; detected: boolean; supportsRelay: boolean;
+  installedLocal: boolean; staleLocal: boolean; installedRelay: boolean; note: string;
+}
+export interface ConnectionsSummary {
+  at: number; issues: ConnectionIssue[]; okCount: number; lockedCount: number;
+  busPort: string | null; sbReady: boolean; localMcp: Record<string, LocalMcpTarget>;
+  relay: { active: boolean; enabled: boolean; url: string; hasToken: boolean; hasBotToken: boolean; lastSync: { at: number; ok: boolean; error?: string; count?: number } | null };
+}
+export interface ConnectionsCheck {
+  at: number;
+  items: { id: string; label: string; ok: boolean; detail: string; botToken?: string }[];
+  summary: ConnectionsSummary;
+}
+export interface GranolaStatus { found: boolean; file: string | null; name?: string; dir: string; meetings: number; mtimeMs: number }
 
 declare global {
   interface Window { sbBridge: { call: (ch: string, ...a: any[]) => Promise<any>; onEvent: (fn: (e: any) => void) => () => void; platform: string } }
@@ -40,6 +56,7 @@ export const api = {
   call: <T = any,>(ch: string, ...a: any[]): Promise<T> => c(ch, ...a),
   entities: (force = false): Promise<Entity[]> => c('entities', { force }),
   transcript: (id: string): Promise<Message[]> => c('transcript', id),
+  entity: (id: string): Promise<Entity | null> => c('entity:get', id),
   prompt: (id: string, text: string, opts: { attach?: Attach[]; includeBrain?: boolean; from?: string; model?: string } = {}): Promise<string> => c('prompt', id, text, opts),
   runs: (): Promise<Run[]> => c('runs'),
   stopRun: (id: string): Promise<{ stopped: number }> => c('run:stop', id),
@@ -47,12 +64,24 @@ export const api = {
   saveAccount: (a: Partial<Account> & { secrets?: Record<string, string> }): Promise<string> => c('account:save', a),
   deleteAccount: (id: string) => c('account:delete', id),
   loginAccount: (id: string): Promise<string> => c('account:login', id),
+  testAccount: (id: string): Promise<{ ok: boolean; detail: string }> => c('account:test', id),
   detect: (): Promise<{ claude: string[] }> => c('account:detect'),
   claudeStatus: (id: string): Promise<ClaudeAuth> => c('claude:status', id),
   claudeLogin: (id: string, opts: { email?: string } = {}): Promise<ClaudeAuth> => c('claude:login', id, opts),
   claudeLoginCancel: (id: string) => c('claude:loginCancel', id),
   claudeLogout: (id: string): Promise<ClaudeAuth> => c('claude:logout', id),
   gmailConnect: (id: string): Promise<string> => c('gmail:connect', id),
+  gmailConnectCancel: (id: string) => c('gmail:connectCancel', id),
+  gmailImportClientJson: (): Promise<{ client_id: string; client_secret: string } | null> => c('gmail:importClientJson'),
+  granolaStatus: (id?: string): Promise<GranolaStatus> => c('granola:status', id),
+  granolaPickCache: (): Promise<string | null> => c('granola:pickCache'),
+  pickFolder: (): Promise<{ path: string; name: string; lastUsed: number } | null> => c('folders:pick'),
+  retrySecrets: (): Promise<{ locked: string[] }> => c('secrets:retry'),
+  connectionsSummary: (): Promise<ConnectionsSummary> => c('connections:summary'),
+  connectionsCheck: (): Promise<ConnectionsCheck> => c('connections:check'),
+  localMcpStatus: (): Promise<Record<string, LocalMcpTarget>> => c('localMcp:status'),
+  localMcpInstall: (targetId: string, opts: { mode?: 'local' | 'relay' } = {}): Promise<Record<string, LocalMcpTarget>> => c('localMcp:install', targetId, opts),
+  localMcpRemove: (targetId: string, opts: { mode?: 'local' | 'relay' } = {}): Promise<Record<string, LocalMcpTarget>> => c('localMcp:remove', targetId, opts),
   board: (): Promise<BoardRow[]> => c('board'),
   saveBoard: (rows: BoardRow[]) => c('board:save', rows),
   deleteBoard: (ids: string[]) => c('board:delete', ids),

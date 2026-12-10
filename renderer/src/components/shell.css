@@ -13,11 +13,14 @@
 .search-btn { height: 28px; display: inline-flex; align-items: center; gap: 8px; padding: 0 6px 0 9px; border-radius: 999px; color: var(--ink-3); font-weight: 500; -webkit-app-region: no-drag; transition: background .15s, color .15s; }
 .search-btn:hover { background: var(--well); color: var(--ink); }
 .search-btn kbd { font: inherit; font-size: 11px; color: var(--ink-3); background: var(--well); padding: 1px 6px; border-radius: 6px; margin-left: 10px; }
-.round-btn { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--card); box-shadow: var(--shadow); color: var(--ink-2); transition: color .15s, transform .2s var(--ease); }
+.round-btn { position: relative; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--card); box-shadow: var(--shadow); color: var(--ink-2); transition: color .15s, transform .2s var(--ease); }
 .round-btn:hover { color: var(--ink); }
 .round-btn.on { background: var(--ink); color: #fff; }
 .round-btn:hover svg { transform: rotate(30deg); }
 .round-btn svg { transition: transform .4s var(--ease); }
+.round-btn .conn-dot { position: absolute; top: 3px; right: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 0 2px var(--card); pointer-events: none; }
+.round-btn .conn-dot.err { background: var(--red); }
+.round-btn.on .conn-dot { box-shadow: 0 0 0 2px var(--ink); }
 
 /* ---------- usage pill ---------- */
 .usage { position: relative; }

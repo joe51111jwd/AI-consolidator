@@ -52,11 +52,11 @@ Use the production address. Preview and per-deployment addresses sit behind Verc
 
 ## Connect Switchboard
 
-Settings → **Accounts** → Connections → **Switchboard Relay**: paste the relay address and `APP_TOKEN`, press **Test**, then turn it on. The token is kept in the Keychain. Under **Connect an agent** pick an app to see its setup with copy buttons; save `BOT_TOKEN` there too (optional, Keychain only) and the copied lines have it filled in.
+Settings → **Accounts** → Connections → **Switchboard Relay**: paste the relay address and `APP_TOKEN` (or click **Paste .env / JSON** to paste your `RELAY_URL`, `APP_TOKEN`, and `BOT_TOKEN` all at once), press **Test**, then turn it on. **Test** verifies both `APP_TOKEN` (against `/api/health`) and `BOT_TOKEN` (against `/mcp`) so swapped or mistyped tokens are caught immediately. Tokens stay encrypted in your OS Keychain/keyring.
 
 ## Connect your agents
 
-Each app gets its own connector address, `https://<relay>/mcp?app=<app>`, so its agents are filed under that app whatever the model says. Use `BOT_TOKEN` in an `Authorization: Bearer` header where the app allows headers. Where it doesn't (Claude's and ChatGPT's connectors), put it in the address as `&key=<BOT_TOKEN>`; that keeps it out of the chat but it does appear in Vercel's request logs, so prefer the header where you can.
+Each app gets its own connector address, `https://<relay>/mcp?app=<app>`, so its agents are filed under that app whatever the model says. `/mcp` handles CORS preflights (`OPTIONS`), `HEAD` health probes, and clients that omit `text/event-stream` from `Accept`. Use `BOT_TOKEN` in an `Authorization: Bearer` header (or `X-API-Key`) where the app allows headers. Where it doesn't (Claude's and ChatGPT's connectors), put it in the address as `&key=<BOT_TOKEN>`; that keeps it out of the chat but it does appear in Vercel's request logs, so prefer the header where you can.
 
 | App | Setup |
 | --- | --- |

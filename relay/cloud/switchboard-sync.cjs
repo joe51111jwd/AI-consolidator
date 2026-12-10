@@ -425,15 +425,19 @@ function q(s) { return `"${String(s).replace(/(["\\$`])/g, '\\$1')}"`; }
 function install(args) {
   const i = args.indexOf('--relay');
   const relay = (i >= 0 ? args[i + 1] : process.env.SWITCHBOARD_RELAY_URL || '').trim().replace(/\/+$/, '').replace(/\/mcp$/, '');
-  if (!/^https?:\/\/\S+$/.test(relay)) { console.error('Usage: switchboard-sync.cjs install --relay https://<your-relay>.vercel.app'); process.exit(2); }
+  if (!/^https?:\/\/\S+$/.test(relay)) { console.error('Usage: switchboard-sync.cjs install --relay https://<your-relay>.vercel.app [--token <BOT_TOKEN>]'); process.exit(2); }
+  const ti = args.indexOf('--token');
+  const token = (ti >= 0 ? args[ti + 1] : '').trim();
   fs.mkdirSync(STATE, { recursive: true });
   const self = path.join(STATE, 'switchboard-sync.cjs');
   if (path.resolve(__filename) !== self) fs.copyFileSync(__filename, self);
-  writeJson(CONFIG, { ...(readJson(CONFIG, {}) || {}), relay });
+  const nextCfg = { ...(readJson(CONFIG, {}) || {}), relay, ...(token ? { token } : {}) };
+  writeJson(CONFIG, nextCfg);
+  if (nextCfg.token) try { fs.chmodSync(CONFIG, 0o600); } catch {}
   const node = process.execPath;
   const cmd = `${q(node)} ${q(self)} hook`;
-  // The tool hooks are a file test first, so a tool step costs no Node start unless a stop is waiting.
-  const toolCmd = `test -f ${q(STOP)} && ${cmd} || true`;
+  // The tool hooks are a file test first on Unix, so a tool step costs no Node start unless a stop is waiting.
+  const toolCmd = process.platform === 'win32' ? cmd : `test -f ${q(STOP)} && ${cmd} || true`;
   const settingsFile = path.join(CLAUDE_DIR, 'settings.json');
   const settings = readJson(settingsFile, {}) || {};
   settings.hooks = settings.hooks || {};

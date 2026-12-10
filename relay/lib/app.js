@@ -29,12 +29,28 @@ export const setStore = (s) => { store = s; };
 
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 
+const MCP_CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'POST, GET, DELETE, HEAD, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, Accept, X-API-Key, Mcp-Session-Id, Mcp-Protocol-Version',
+  'Access-Control-Expose-Headers': 'Mcp-Session-Id',
+  'Access-Control-Max-Age': '86400',
+};
+
 const digest = (s) => createHash('sha256').update(String(s)).digest();
-// The token comes in the Authorization header, or for the MCP connector also as ?key= in its address.
+// The token comes in the Authorization header (Bearer <token>), or for the MCP connector also as
+// a bare Authorization header, X-API-Key, or ?key= / ?token= in its address (for clients that
+// cannot send custom headers, like Claude's and ChatGPT's connectors).
 function authorized(req, envName, url) {
   const want = process.env[envName];
-  const m = /^Bearer\s+(\S+)\s*$/i.exec(req.headers.authorization || '');
-  const got = m ? m[1] : url ? url.searchParams.get('key') : null;
+  const auth = String(req.headers.authorization || '').trim();
+  const bearer = /^Bearer\s+(\S+)$/i.exec(auth);
+  let got = bearer ? bearer[1] : null;
+  if (!got && url) {
+    if (auth && !/\s/.test(auth)) got = auth;
+    else if (req.headers['x-api-key']) got = String(req.headers['x-api-key']).trim();
+    else got = url.searchParams.get('key') || url.searchParams.get('token');
+  }
   // Hashing first makes the comparison constant-time whatever the lengths.
   return !!want && !!got && timingSafeEqual(digest(got), digest(want));
 }
@@ -48,7 +64,7 @@ function send(res, status, body, headers = {}) {
 // Vercel parses JSON bodies onto req.body (and leaves others as a Buffer); Node's own server leaves
 // the stream to read.
 async function readBody(req) {
-  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'DELETE') return undefined;
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'DELETE' || req.method === 'OPTIONS') return undefined;
   const gz = String(req.headers['x-sb-encoding'] || '').toLowerCase() === 'gzip';
   const limit = gz ? MAX_GZIP : MAX_BODY;
   let buf;
@@ -138,9 +154,15 @@ export async function handler(req, res) {
   try {
     const url = new URL(req.url || '/', 'http://relay.local');
     const path = url.pathname.replace(/\/+$/, '') || '/';
-    if (path === '/mcp' || path === '/api/mcp') {
-      if (!authorized(req, 'BOT_TOKEN', url)) return send(res, 401, { error: 'Unauthorized' }, { 'WWW-Authenticate': 'Bearer' });
-      return await handleMcp(req, res, getStore(), await readBody(req), { app: appOf(url.searchParams.get('app')) });
+    // Web MCP clients (claude.ai, ChatGPT, MCP Inspector) send CORS preflight OPTIONS without auth
+    // and probe /.well-known/oauth-* before connecting.
+    if (path === '/mcp' || path === '/api/mcp' || path.startsWith('/.well-known/')) {
+      for (const [k, v] of Object.entries(MCP_CORS)) res.setHeader(k, v);
+      if (req.method === 'OPTIONS') { res.writeHead(204, MCP_CORS); return res.end(); }
+      if (path.startsWith('/.well-known/')) return send(res, 404, { error: 'Not found' }, MCP_CORS);
+      if (!authorized(req, 'BOT_TOKEN', url)) return send(res, 401, { error: 'Unauthorized' }, { ...MCP_CORS, 'WWW-Authenticate': 'Bearer' });
+      if (req.method === 'HEAD') { res.writeHead(200, { ...MCP_CORS, 'Cache-Control': 'no-store' }); return res.end(); }
+      return await handleMcp(req, res, getStore(), await readBody(req), { app: appOf(url.searchParams.get('app')), corsHeaders: MCP_CORS });
     }
     // The cloud streamer is public (it holds no secret), so a setup script can fetch it.
     if (path === '/sync.cjs' || path === '/api/sync') {

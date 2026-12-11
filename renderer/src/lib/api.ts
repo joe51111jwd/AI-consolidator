@@ -47,7 +47,7 @@ export interface ConnectionsCheck {
 export interface GranolaStatus { found: boolean; file: string | null; name?: string; dir: string; meetings: number; mtimeMs: number }
 
 declare global {
-  interface Window { sbBridge: { call: (ch: string, ...a: any[]) => Promise<any>; onEvent: (fn: (e: any) => void) => () => void; platform: string } }
+  interface Window { sbBridge: { call: (ch: string, ...a: any[]) => Promise<any>; onEvent: (fn: (e: any) => void) => () => void; platform: string; mode?: 'electron' | 'web' } }
 }
 
 const c = (ch: string, ...a: any[]) => window.sbBridge.call(ch, ...a);

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { LogOut, X } from 'lucide-react';
 import { useStore } from '../lib/store';
+import { useWebState, webLogout } from '../lib/bridge';
 import Accounts from '../views/Accounts';
 import Clients from '../views/Clients';
 import Brain from '../views/Brain';
@@ -14,6 +15,7 @@ const TABS: [SettingsTab, string][] = [['accounts', 'Accounts'], ['clients', 'Cl
 export default function Settings() {
   const tab = useStore((s) => s.settingsTab);
   const set = useStore((s) => s.set);
+  const { mode, authRequired } = useWebState();
   const [shown, setShown] = useState<SettingsTab | null>(tab);
   const [out, setOut] = useState(false);
   const close = () => set({ settingsTab: null });
@@ -51,6 +53,9 @@ export default function Settings() {
             ))}
           </div>
           <span className="spacer" />
+          {mode === 'web' && authRequired && (
+            <button className="icon-btn" title="Sign out" data-testid="web-logout" onClick={() => { close(); webLogout(); }}><LogOut size={15} /></button>
+          )}
           <button className="icon-btn" title="Close" onClick={close}><X size={16} /></button>
         </div>
         <div className="settings-body" key={view}>

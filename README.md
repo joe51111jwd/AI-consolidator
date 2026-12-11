@@ -20,7 +20,31 @@ One place on your Mac to manage the AI chats you already have: every Claude Code
 
 Everything runs on your computer. Nothing is sent anywhere except to the AI services you already use, the same way their own apps do.
 
-## Install
+## Web App (run in any browser)
+
+Switchboard runs as a full standalone web app — no Electron required — with live Server-Sent Events (SSE), AES-256-GCM secret encryption, server folder/file picker, browser file uploads for Gmail OAuth JSON and claude.ai exports, Web Notifications, PWA install support, and mobile/tablet responsive layouts.
+
+```bash
+npm install
+npm run web
+# Open http://127.0.0.1:3847 in Chrome, Safari, Edge, or Firefox
+```
+
+- **Try with sample data in the browser:** `npm run web:preview`
+- **Live HMR web development:** `npm run web:dev` (opens Vite on `http://localhost:5173` proxied to `127.0.0.1:3847`)
+- **Open on your LAN, Tailscale, or a server (with password protection):**
+  ```bash
+  HOST=0.0.0.0 PORT=3847 SB_WEB_PASSWORD="your-strong-password" npm run web
+  ```
+- **Docker / self-hosting:**
+  ```bash
+  SB_WEB_PASSWORD="your-strong-password" docker compose up -d
+  ```
+  Data (SQLite database, Shared Brain, and encrypted secrets key) persists in the `/data` volume (`SB_DATA_DIR=/data`). Set `SB_SECRET_KEY` to supply your own encryption passphrase.
+- **Install as an app (PWA):** Open Switchboard in Chrome/Edge/Safari and choose **Install Switchboard** / **Add to Home Screen**.
+- **Run the web test suite (server API + real Chromium E2E):** `npm run test:web`
+
+## Desktop App (Install)
 
 **On your Mac, the quick way:** have Claude Code on the Mac follow [MAC_SETUP.md](MAC_SETUP.md). It builds the app, puts it in Applications, connects your Relay and turns on cloud sessions.
 
@@ -49,7 +73,7 @@ The app appears in the `release` folder. The first time you open it, right-click
 
 What differs from the Mac: the Grok Bot desktop app only exists for macOS, so on Linux and Windows Grok bots reach Switchboard through Switchboard Relay, and there is no Accessibility permission to give. Keys are kept with Windows' own encryption (tied to your Windows sign-in) or, on Linux, in GNOME Keyring or KWallet; with neither running they are saved only lightly encrypted. The Terminal button next to a Claude account copies the sign-in command for you to run.
 
-Want to look around before connecting anything? `npm run demo` opens the app with made-up sample data in a throwaway folder.
+Want to look around before connecting anything? `npm run demo` (desktop) or `npm run web:preview` (browser) opens the app with made-up sample data in a throwaway folder.
 
 ## Connect your accounts
 

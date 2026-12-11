@@ -1,0 +1,19 @@
+services:
+  switchboard:
+    build: .
+    ports:
+      - "${PORT:-3847}:3847"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "3847"
+      SB_DATA_DIR: "/data"
+      # Set a password before exposing Switchboard on a LAN or public URL:
+      SB_WEB_PASSWORD: "${SB_WEB_PASSWORD:-}"
+      # Optional stable encryption key for saved API keys and Relay tokens:
+      SB_SECRET_KEY: "${SB_SECRET_KEY:-}"
+    volumes:
+      - switchboard-data:/data
+    restart: unless-stopped
+
+volumes:
+  switchboard-data:

@@ -12,10 +12,21 @@ const buildStamp = () => ({
   },
 });
 
+const webTarget = process.env.SB_WEB_PROXY || 'http://127.0.0.1:3847';
+
 export default defineConfig({
   root: 'renderer',
   base: './',
   plugins: [react(), buildStamp()],
   build: { outDir: '../dist-renderer', emptyOutDir: true, chunkSizeWarningLimit: 2000 },
-  server: { port: 5173, strictPort: true },
+  server: {
+    port: 5173,
+    strictPort: true,
+    proxy: {
+      '/api': {
+        target: webTarget,
+        changeOrigin: false,
+      },
+    },
+  },
 });

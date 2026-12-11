@@ -6,10 +6,11 @@ const path = require('path');
 const { spawn, execFileSync } = require('child_process');
 
 const HOME = os.homedir();
-const APP_DIR = path.join(HOME, '.switchboard');
+const APP_DIR = process.env.SB_DATA_DIR ? path.resolve(process.env.SB_DATA_DIR) : path.join(HOME, '.switchboard');
 fs.mkdirSync(APP_DIR, { recursive: true });
 const IS_MAC = process.platform === 'darwin';
 const IS_WIN = process.platform === 'win32';
+const IS_ELECTRON = !!process.versions.electron;
 // What the app calls the computer it runs on, in messages to the owner.
 const HERE = IS_MAC ? 'this Mac' : 'this computer';
 
@@ -248,4 +249,4 @@ function sbLauncher({ platform = process.platform } = {}) {
   return { sb, command: process.execPath, args: [path.join(__dirname, 'cli', 'sb.cjs'), 'mcp'], env: { ELECTRON_RUN_AS_NODE: '1' } };
 }
 
-module.exports = { HOME, APP_DIR, IS_MAC, IS_WIN, HERE, appDataDir, expand, exists, fixPath, which, winQuote, winShimCommand, keyringMissing, readJsonl, walk, truncate, plain, uid, run, pool, sbLauncher };
+module.exports = { HOME, APP_DIR, IS_MAC, IS_WIN, IS_ELECTRON, HERE, appDataDir, expand, exists, fixPath, which, winQuote, winShimCommand, keyringMissing, readJsonl, walk, truncate, plain, uid, run, pool, sbLauncher };

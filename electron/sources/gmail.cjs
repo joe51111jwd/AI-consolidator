@@ -3,9 +3,8 @@
 // The user creates their own Google OAuth client (Desktop app) and pastes its ID and secret.
 const http = require('http');
 const crypto = require('crypto');
-const { shell } = require('electron');
 const secrets = require('../secrets.cjs');
-const { truncate, pool } = require('../util.cjs');
+const { truncate, pool, IS_ELECTRON } = require('../util.cjs');
 
 const SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
 // Overridable only so the tests can stand in for Google.
@@ -24,7 +23,8 @@ function client(account, k) {
 }
 function openBrowser(url) {
   if (process.env.SB_TEST_OPEN_LOG) { require('fs').appendFileSync(process.env.SB_TEST_OPEN_LOG, url + '\n'); return; }
-  shell.openExternal(url);
+  // In web mode the browser client opens the sign-in tab directly from the gmail-auth event.
+  if (IS_ELECTRON) require('electron').shell.openExternal(url);
 }
 const tokenCache = new Map(); // accountId -> { access, exp }
 const threadCache = new Map(); // accountId -> { at, threads }

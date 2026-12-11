@@ -13,4 +13,5 @@ contextBridge.exposeInMainWorld('sbBridge', {
     return () => ipcRenderer.removeListener('sb:event', h);
   },
   platform: process.platform,
+  mode: 'electron',
 });

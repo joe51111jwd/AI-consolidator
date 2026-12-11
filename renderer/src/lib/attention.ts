@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { api, Entity, Run } from './api';
 import { useStore } from './store';
 import { hasApproval } from './approvals';
+import { isElectron } from './platform';
 
 // A card needs you when it's your turn, it failed, a run finished since you last opened it,
 // or a Grok bot is waiting on a reply. Opening the card clears it.
@@ -12,7 +13,11 @@ const base = Number(localStorage.getItem(baseKey)) || (() => { const t = Date.no
 
 export const useSeen = create<Seen>(() => ({ seen: {}, base }));
 
-api.call<Record<string, number>>('attention:seen').then((m) => m && useSeen.setState({ seen: m })).catch(() => {});
+export function loadSeen() {
+  api.call<Record<string, number>>('attention:seen').then((m) => m && useSeen.setState({ seen: m })).catch(() => {});
+}
+
+if (isElectron) loadSeen();
 
 export function markSeen(id: string) {
   const ts = Date.now();

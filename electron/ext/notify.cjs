@@ -11,8 +11,8 @@
 // (renderer/src/lib/attention.ts), which the window reports with 'notify:state'.
 // SB_TEST_NOTIFY_LOG=<file>: tests log what would be shown there (one JSON line each) instead.
 const fs = require('fs');
-const { app, BrowserWindow, Notification } = require('electron');
-const { truncate, uid } = require('../util.cjs');
+const { truncate, uid, IS_ELECTRON } = require('../util.cjs');
+const electronMod = () => (IS_ELECTRON ? require('electron') : null);
 
 const KEY = 'notifications';
 const DEFAULTS = { finished: true, waiting: true, grok: true, todo: true, onlyAway: false, badge: true };
@@ -43,6 +43,7 @@ let attention = 0;
 let badge = null;
 let pendingOpen = null; // a card to open once a new window has loaded
 let testFront = null;
+let webFront = true; // reported by the browser tab in web mode
 
 // ---------- settings ----------
 function prefs() {
@@ -62,15 +63,19 @@ function applyBadge() {
   const n = prefs().badge ? attention : 0;
   if (n === badge) return;
   badge = n;
+  const el = electronMod();
+  if (!el) return;
   let ok = false;
-  try { ok = app.setBadgeCount(n); } catch {}
-  if (!ok && process.platform === 'darwin' && app.dock) { try { app.dock.setBadge(n ? String(n) : ''); } catch {} }
+  try { ok = el.app.setBadgeCount(n); } catch {}
+  if (!ok && process.platform === 'darwin' && el.app.dock) { try { el.app.dock.setBadge(n ? String(n) : ''); } catch {} }
 }
 
 // ---------- is the owner looking? ----------
 function front() {
   if (testFront !== null) return testFront;
-  const w = BrowserWindow.getFocusedWindow();
+  const el = electronMod();
+  if (!el) return webFront;
+  const w = el.BrowserWindow.getFocusedWindow();
   return !!(w && !w.isDestroyed() && w.isVisible() && !w.isMinimized());
 }
 
@@ -273,9 +278,14 @@ function show(n) {
   recent.unshift(n);
   if (recent.length > 30) recent.length = 30;
   if (LOG) { try { fs.appendFileSync(LOG, JSON.stringify(n) + '\n'); } catch {} return; }
+  const el = electronMod();
+  if (!el) {
+    if (ctx && ctx.send) ctx.send({ type: 'notify', notification: n });
+    return;
+  }
   try {
-    if (!Notification.isSupported()) return;
-    const x = new Notification({ title: n.title, body: n.body });
+    if (!el.Notification.isSupported()) return;
+    const x = new el.Notification({ title: n.title, body: n.body });
     x.on('click', () => click(n.key));
     x.on('close', () => live.delete(n.key));
     live.set(n.key, x);
@@ -286,11 +296,16 @@ function show(n) {
 
 // ---------- clicks ----------
 function reveal(id) {
-  const w = BrowserWindow.getAllWindows().find((x) => !x.isDestroyed());
-  if (!w) { pendingOpen = id || null; app.emit('activate'); return; } // main.cjs opens a window on activate
+  const el = electronMod();
+  if (!el) {
+    if (id && ctx && ctx.send) ctx.send({ type: 'notify-open', id });
+    return;
+  }
+  const w = el.BrowserWindow.getAllWindows().find((x) => !x.isDestroyed());
+  if (!w) { pendingOpen = id || null; el.app.emit('activate'); return; } // main.cjs opens a window on activate
   if (w.isMinimized()) w.restore();
   w.show(); w.focus();
-  if (process.platform === 'darwin') { try { app.focus({ steal: true }); } catch {} }
+  if (process.platform === 'darwin') { try { el.app.focus({ steal: true }); } catch {} }
   if (id) ctx.send({ type: 'notify-open', id });
 }
 function click(key) {
@@ -308,10 +323,11 @@ const handlers = {
   'notify:settings': () => prefs(),
   'notify:set': (patch) => setPrefs(patch),
   'notify:status': () => status(),
-  // The window reports the card it has open and how many cards need the owner (the blue dots).
+  // The window reports the card it has open, how many cards need the owner, and (in web mode) tab visibility.
   'notify:state': (s) => {
     s = s || {};
     if ('open' in s) openCard = s.open || null;
+    if (typeof s.front === 'boolean') webFront = s.front;
     if (Number.isFinite(s.attention)) { attention = Math.max(0, Math.floor(s.attention)); applyBadge(); }
     return true;
   },
@@ -321,7 +337,8 @@ const handlers = {
   'notify:sample': () => {
     const n = { key: uid('n'), kind: 'sample', title: 'Notifications are on', body: 'Switchboard will tell you here when a chat finishes or needs you.', ids: [], open: null, at: Date.now() };
     show(n);
-    return LOG ? true : Notification.isSupported();
+    const el = electronMod();
+    return LOG || !el ? true : el.Notification.isSupported();
   },
 };
 // Tests only: pretend the window is (or isn't) in front, forget recent notifications, look now.

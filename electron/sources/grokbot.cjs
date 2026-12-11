@@ -382,7 +382,10 @@ function list(account) {
 function link(p) { return `grokbot://app${p}`; }
 function open(url) {
   if (process.env.SB_TEST_OPEN_LOG) { fs.appendFileSync(process.env.SB_TEST_OPEN_LOG, url + '\n'); return Promise.resolve(); }
-  if (!IS_MAC) return require('electron').shell.openExternal(url).catch(() => { throw new Error(`Grok Bot did not open. It is a Mac app; is it on ${HERE}?`); });
+  if (!IS_MAC) {
+    if (!process.versions.electron) return Promise.reject(new Error(`Grok Bot is a macOS app. Connect Grok bots via Switchboard Relay instead.`));
+    return require('electron').shell.openExternal(url).catch(() => { throw new Error(`Grok Bot did not open. It is a Mac app; is it on ${HERE}?`); });
+  }
   return run('open', ['-g', url]).then((r) => { if (r.code !== 0) throw new Error(truncate(r.stderr || 'Grok Bot did not open', 200)); });
 }
 function openBot(agentId) { return open(ID_RE.test(agentId || '') ? link(`/v1/agent?id=${agentId}`) : link('/v1/open')); }

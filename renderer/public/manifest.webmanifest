@@ -1,0 +1,17 @@
+{
+  "name": "Switchboard",
+  "short_name": "Switchboard",
+  "description": "One whiteboard for your AI agents, chats, code projects and clients.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#18181B",
+  "icons": [
+    {
+      "src": "./favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

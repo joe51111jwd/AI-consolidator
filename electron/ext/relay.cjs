@@ -496,13 +496,18 @@ async function importText(text) {
 }
 
 // Copies a setup line with {MCP} (the connector address) and {TOKEN} (the agent token) filled in
-// here, so the token never reaches the window. Without a saved token it stays a placeholder.
+// here, so the token never reaches the window in Electron. In web mode, returns the filled string
+// strictly on explicit Copy click so the browser writes it to navigator.clipboard.
 async function copy(template) {
   await secrets.ready(2000);
   const t = secrets.get(BOT_TOKEN);
   const mcp = url() ? `${url()}/mcp` : 'https://<your-relay>.vercel.app/mcp';
-  require('electron').clipboard.writeText(String(template || '').replaceAll('{MCP}', mcp).replaceAll('{TOKEN}', t || '<BOT_TOKEN>'));
-  return { full: !!t };
+  const rendered = String(template || '').replaceAll('{MCP}', mcp).replaceAll('{TOKEN}', t || '<BOT_TOKEN>');
+  if (process.versions.electron) {
+    require('electron').clipboard.writeText(rendered);
+    return { full: !!t };
+  }
+  return { full: !!t, text: rendered };
 }
 
 module.exports = {

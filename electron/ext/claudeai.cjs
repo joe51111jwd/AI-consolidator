@@ -174,6 +174,7 @@ async function importFrom(paths) {
 }
 
 async function pick() {
+  if (!process.versions.electron) return null;
   const { dialog, BrowserWindow } = require('electron');
   const mac = process.platform === 'darwin';
   const opts = {
@@ -466,6 +467,7 @@ function clear() {
 }
 
 module.exports = {
+  importFrom,
   handlers: {
     'claudeai:status': () => status(),
     // paths: the zips, folders or JSON files to read; without them a file picker opens.

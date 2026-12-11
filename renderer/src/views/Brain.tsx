@@ -31,6 +31,7 @@ export default function Brain() {
   // the new part is added to what you're typing instead of replacing it.
   const base = useRef('');
   const textRef = useRef('');
+  const dirtyRef = useRef(false);
   const timer = useRef<any>(null);
   textRef.current = text;
 
@@ -40,20 +41,20 @@ export default function Brain() {
     const f = await api.brain();
     if (f !== base.current && f.startsWith(base.current) && !t.endsWith(f.slice(base.current.length))) { t += f.slice(base.current.length); setText(t); }
     if (t !== f) await api.setBrain(t);
-    base.current = t; setDirty(false);
+    base.current = t; dirtyRef.current = false; setDirty(false);
     if (!quiet) notify('Saved');
   };
 
   useEffect(() => {
-    api.brain().then((t) => { base.current = t; setText(t); }); api.brainPath().then(setFile);
-    const off = window.sbBridge.onEvent(async (e) => {
+    api.brain().then((t) => { base.current = t; if (!dirtyRef.current) setText(t); }); api.brainPath().then(setFile);
+    const off = api.onEvent(async (e) => {
       if (e.type !== 'brain-changed') return;
       const f = await api.brain();
       if (f === base.current) return;
       setFresh(Date.now());
       const cur = textRef.current;
       if (f === cur) { base.current = f; return; }
-      if (cur === base.current) setText(f);
+      if (cur === base.current || !dirtyRef.current) setText(f);
       else if (f.startsWith(base.current)) setText(cur + f.slice(base.current.length));
       base.current = f;
     });
@@ -61,6 +62,7 @@ export default function Brain() {
   }, []);
 
   const edit = (t: string) => {
+    dirtyRef.current = true;
     setText(t); setDirty(true);
     clearTimeout(timer.current); timer.current = setTimeout(() => save(true), 1200);
   };

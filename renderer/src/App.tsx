@@ -3,7 +3,8 @@ import { ReactFlowProvider } from '@xyflow/react';
 import { Search, Settings2 } from 'lucide-react';
 import { useStore, wireEvents } from './lib/store';
 import { wireNotify } from './lib/notify';
-import { key } from './lib/platform';
+import { loadSeen } from './lib/attention';
+import { isElectron, isMac, key } from './lib/platform';
 import Board from './components/Board';
 import Inspector from './components/Inspector';
 import Chief from './components/Chief';
@@ -20,6 +21,9 @@ import Settings, { SettingsTab } from './components/Settings';
 import BrandMark from './components/BrandMark';
 import LiveView from './components/LiveView';
 import { BoardToDo } from './components/home/ToDo';
+import { ensurePreviewBanner } from './components/PreviewToggle';
+import WebFilePicker from './components/WebFilePicker';
+import WebStatus from './components/WebStatus';
 import './components/shell.css';
 
 const TABS = ['accounts', 'clients', 'brain'];
@@ -39,6 +43,8 @@ export default function App() {
   useEffect(() => {
     wireEvents();
     wireNotify();
+    loadSeen();
+    ensurePreviewBanner();
     refresh().then(refreshBoard);
     refreshDue();
     const t = setInterval(refreshDue, 120000);
@@ -81,12 +87,12 @@ export default function App() {
     : `Settings (${key(',')})`;
 
   return (
-    <div className={`shell ${window.sbBridge?.platform === 'darwin' ? 'mac' : ''}`}>
+    <div className={`shell ${isElectron && isMac ? 'mac' : ''}`}>
       <ReactFlowProvider>
         <main className={`main ${mode === 'live' ? 'is-hidden' : ''}`} aria-hidden={mode === 'live'}><Board /></main>
         {mode === 'live' && <LiveView onMode={setMode} />}
         {mode === 'board' && <BoardToDo />}
-        <div className="drag-strip" />
+        {isElectron && <div className="drag-strip" />}
         <div className="float tl">
           <div className="tl-pill">
             <BrandMark />
@@ -117,6 +123,8 @@ export default function App() {
         <ImportChats />
         <VersionTag />
         <Settings />
+        <WebFilePicker />
+        <WebStatus />
       </ReactFlowProvider>
       {toast && <div className="toast">{toast}</div>}
     </div>
